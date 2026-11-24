@@ -127,8 +127,8 @@ def clear_pipeline_cache() -> None:
 
 
 def run_full_pipeline(
-    file_source: Path | str | bytes,
-    file_name: str,
+    file_source: Path | str | bytes | None = None,
+    file_name: str = "",
     population: str = "FSW",
     period_mode: str = "SEM",
     config_dir: str = "config/populations",
@@ -136,12 +136,35 @@ def run_full_pipeline(
     force_rerun: bool = False,
     provisional_indicators: list[str] | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    file_bytes: bytes | None = None,
+    stage_callback: Callable[[str, str, float, str, str | None], None] | None = None,
+    overall_callback: Callable[[float, str], None] | None = None,
 ) -> PipelineResult:
     """
     Executes the complete DATAFLOW pipeline across all stages with per-stage timings.
     Pre-computes presentation analytics for the UI layer (zero logic in UI).
     Writes runtime/run_metadata.json.
     """
+    if file_source is None:
+        if file_bytes is not None:
+            file_source = file_bytes
+        else:
+            raise ValueError("Either file_source or file_bytes must be provided.")
+
+    if progress_callback is None and (stage_callback is not None or overall_callback is not None):
+        def _bridged_callback(snapshot: dict[str, Any]) -> None:
+            if overall_callback:
+                overall_pct = snapshot.get("overall_progress", 0.0) / 100.0
+                overall_callback(overall_pct, f"Overall progress: {int(overall_pct * 100)}%")
+            if stage_callback:
+                for s_id, s_data in snapshot.get("stages", {}).items():
+                    s_status = s_data.get("status", "pending")
+                    s_pct = s_data.get("progress_pct", 0.0) / 100.0
+                    s_op = s_data.get("current_operation", "")
+                    dur_s = s_data.get("duration_seconds", 0.0)
+                    stage_callback(s_id, s_status, s_pct, s_op, dur_s)
+        progress_callback = _bridged_callback
+
     start_total = time.perf_counter()
     stage_timings: dict[str, float] = {}
     pm = ProgressManager(callback=progress_callback)

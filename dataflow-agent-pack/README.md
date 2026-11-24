@@ -5,7 +5,7 @@
 [![Code Style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![Privacy: Kenya DPA 2019](https://img.shields.io/badge/privacy-Kenya%20DPA%202019%20Compliant-green.svg)]()
 
-**DATAFLOW** is an automated, privacy-preserving desktop application and high-throughput analytical pipeline designed for Sub-Recipient (SR) and Principal Recipient (PR) M&E teams managing national HIV Key Population programs in Kenya.
+**DATAFLOW** is an automated, privacy-preserving desktop application and high-throughput analytical pipeline designed for Principal Recipient (PR) M&E teams managing national HIV Key Population programs in Kenya.
 
 DATAFLOW ingests raw, messy cohort workbooks (covering **FSW**, **MSM**, **PWID**, **TG**, and **VP** populations), performs strict schema and data quality assurance (DQA) validation, executes 88 standardized indicator calculations across PrEP, HTS, ART, TB, STI, Condoms, and Defined Package cascades, and exports pixel-perfect, formula-verified Excel reporting workbooks and modular ZIP packages.
 
@@ -13,6 +13,8 @@ DATAFLOW ingests raw, messy cohort workbooks (covering **FSW**, **MSM**, **PWID*
 
 ## Key Capabilities
 
+- **Multi-Module Platform Architecture:** Dual-module gateway supporting Key Populations (KP: FSW, MSM, PWID, TG, VP) and Adolescents & Young People (AYP/AGYW) with dedicated ingestion, DQA, cascades, and exports.
+- **Dynamic Reporting Period Engine:** Upload complete 6-month registers without premature slicing; filter dynamically by Quarter 1 (Q1), Quarter 2 (Q2), or Semester (SEM) across Analytics and Excel Export Reports.
 - **Multi-Population & Multi-Period Coverage:** Full support for Female Sex Workers (FSW), Men who have Sex with Men (MSM), People Who Inject Drugs (PWID), Transgender (TG), and Vulnerable Populations (VP) across Semester (SEM), Quarter 1 (Q1), and Quarter 2 (Q2) reporting intervals.
 - **Robust Ingestion Engine:** Resolves header skiprows automatically, maps messy or renamed column aliases, preserves leading zeros in national identifiers (UICs, CCC numbers, NUPIs), and gracefully rejects corrupt archives or invalid schemas without leaking sensitive client data.
 - **Automated DQA & Exception Reporting:** Validates 12 clinical and structural rules (e.g., negative-on-ART, positive-without-ART, PrEP in known positives, TB/STI diagnosis without screening, duplicate UIC encounters). Generates dedicated DQA exception workbooks with suggested remediation steps.

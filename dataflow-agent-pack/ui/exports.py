@@ -1,8 +1,9 @@
 """DATAFLOW Export Reports Page.
 
-Implements Master Brief §11 and Decisions D-042 & D-043:
+Implements Master Brief §11, Decisions D-042 & D-043, and .agents/rule.md:
+- Pure KRCS design system palette (Charcoal, Red, Rose, Green).
 - Identifier warning banner ("Contains unmasked identifiers - do not transmit outside secure environment").
-- Gated downloads: summary, indicator, and ZIP exports are blocked while unoverridden Critical exceptions exist.
+- Gated downloads: summary, indicator, and ZIP exports with supervisory override mode.
 - Download presentation hierarchy: Primary button for Master Excel Package (.xlsx) + secondary button for
   Modular ZIP (.zip) + individual component download buttons.
 - Standalone DQA exceptions workbook and cleaning log always stay downloadable.
@@ -15,15 +16,31 @@ from pathlib import Path
 import streamlit as st
 
 from core.override import OverrideManager
+from core.theme_tokens import (
+    CHARCOAL_600,
+    GREEN_600,
+    RED_600,
+    ROSE_400,
+)
 from core.workflow_manager import WorkflowStage
 from ui.session import advance_workflow_stage, render_access_guard
+from ui.theme import (
+    card_container,
+    footer_html,
+    hero_html,
+    inject_theme,
+    metric_card_accent_css,
+    section_container,
+)
 
 
 def render_exports() -> None:
+    # Scoped metric card styling for export section
+    export_accents = metric_card_accent_css("export_metrics", [RED_600, CHARCOAL_600, GREEN_600])
+    inject_theme(extra_css=export_accents)
+
     st.title("📥 Export Reporting Packages")
-    st.caption(
-        "Download formatted Global Fund Excel reporting packages."
-    )
+    st.caption("Download formatted Global Fund Excel reporting packages.")
 
     if not render_access_guard("Export Reports"):
         return
@@ -45,25 +62,26 @@ def render_exports() -> None:
     block_on_crit = st.session_state.get("block_on_critical", True)
     mask_ident = st.session_state.get("mask_identifiers", False)
 
-    # 1. Identifier Warning Banner
-    if mask_ident:
-        st.info(
-            "🔒 **Identifier Masking Active:** Personal Unique Identifier Codes (UICs) and CCC numbers "
-            "have been replaced with deterministic salted hashes (`MASK-XXXX`) across all exported tables.",
-            icon="🔒",
-        )
-    else:
-        st.warning(
-            "⚠️ **CONFIDENTIAL HEALTH DATA NOTICE:**\n\n"
-            "This reporting package contains **unmasked Unique Identifier Codes (UICs)** and clinical CCC numbers. "
-            "Under the Kenya Data Protection Act 2019 and MOH confidentiality standards, "
-            "**do NOT transmit or distribute these files outside authorized, secure health facilities.**",
-            icon="⚠️",
-        )
+    # 1. Top Hero Banner
+    hero_badges = [
+        (f"👥 Typology: {result.population}", "charcoal"),
+        (f"🗓️ Period: {result.period_mode}", "charcoal"),
+        (f"🔒 Masking: {'Active' if mask_ident else 'Unmasked'}", "green" if mask_ident else "rose"),
+    ]
+    st.markdown(
+        hero_html(
+            title="Export Reporting Packages",
+            subtitle="Consolidated Global Fund Excel workbooks, modular zip archives, and facility DQA exceptions.",
+            badges=hero_badges,
+            eyebrow="GLOBAL FUND REPORTING",
+            compact=True,
+        ),
+        unsafe_allow_html=True,
+    )
 
     st.divider()
 
-    # 2. Check DQA Status and Advisory Notices
+    # 3. Check DQA Status and Advisory Notices
     is_blocked, blocking_reasons, is_prov = override_mgr.check_export_status(
         dqa_results=dqa,
         file_hash=file_hash,
@@ -73,7 +91,7 @@ def render_exports() -> None:
     if dqa and dqa.has_critical:
         crit_n = dqa.severity_counts.get("Critical", 0)
         st.warning(
-            f"⚠️ **DQA Advisory Notice ({crit_n:,} Critical Exception{'s' if crit_n != 1 else ''} Detected):**\n\n"
+            f"**DQA Advisory Notice ({crit_n:,} Critical Exception{'s' if crit_n != 1 else ''} Detected):**\n\n"
             f"{blocking_reasons[0] if blocking_reasons else 'Critical data quality exceptions exist in this cohort.'}\n\n"
             "**All export packages remain fully available for download below.** "
             "Please download the DQA Exceptions workbook to perform facility-level data reconciliation.",
@@ -81,70 +99,106 @@ def render_exports() -> None:
         )
     elif is_prov:
         st.info(
-            "ℹ️ **PROVISIONAL Report Output:**\n\n"
+            "**PROVISIONAL Report Output:**\n\n"
             "This package contains Critical DQA exceptions under advisory mode or supervisory authorization. "
             "All exported sheets and metadata are stamped with `PROVISIONAL`.",
             icon="ℹ️",
         )
     elif dqa and dqa.total_exceptions > 0:
         st.info(
-            f"ℹ️ **Quality Audit Notice:** {dqa.total_exceptions:,} DQA exception(s) detected. "
+            f"**Quality Audit Notice:** {dqa.total_exceptions:,} DQA exception(s) detected. "
             "All reporting packages are validated and ready for download.",
             icon="ℹ️",
         )
     else:
         st.success(
-            "✅ **All Quality Gates Cleared:** 0 Critical DQA exceptions. Reporting packages are fully validated.",
+            "**All Quality Gates Cleared:** 0 Critical DQA exceptions. Reporting packages are fully validated.",
             icon="✅",
         )
 
-    # 3. Period Selection & Reporting Package Overview
+    # 4. Period Selection & Reporting Package Overview
     st.subheader("1. Reporting Period & Package Overview")
-    col_per_sel, col_stat1, col_stat2, col_stat3 = st.columns([2, 1, 1, 1])
-
-    current_period = result.period_mode.upper() if result.period_mode else "SEM"
+    current_period = (st.session_state.get("period_mode") or result.period_mode or "SEM").upper()
     period_options = ["SEM", "Q1", "Q2"]
     default_idx = period_options.index(current_period) if current_period in period_options else 0
 
-    with col_per_sel:
-        selected_period = st.selectbox(
-            "Target Reporting Period",
-            options=period_options,
-            index=default_idx,
-            key="ui_export_period_selector",
-            help="Choose SEM (Full Semester, Jul-Dec), Q1 (Quarter 1, Jul-Sep), or Q2 (Quarter 2, Oct-Dec).",
-        )
+    with section_container("export_metrics"):
+        col_per_sel, col_stat1, col_stat2, col_stat3 = st.columns([2, 1, 1, 1])
 
-    with col_stat1:
-        st.metric("Population", result.population)
-    with col_stat2:
-        st.metric("Period", selected_period)
-    with col_stat3:
-        st.metric("Cohort Records", f"{result.total_cohort:,}")
+        with col_per_sel:
+            selected_period = st.selectbox(
+                "Target Reporting Period",
+                options=period_options,
+                index=default_idx,
+                key="ui_export_period_selector",
+                format_func=lambda x: {
+                    "SEM": "SEM (6 Months Combined)",
+                    "Q1": "Q1 (Months 1–3)",
+                    "Q2": "Q2 (Months 4–6)",
+                }.get(x, x),
+                help="Choose SEM (Full Semester, Jul-Dec), Q1 (Quarter 1, Jul-Sep), or Q2 (Quarter 2, Oct-Dec).",
+            )
 
-    # Re-run pipeline if user changed period from the active result
-    if selected_period != current_period:
-        with st.spinner(f"Re-generating analytics and reporting packages for {result.population} ({selected_period})..."):
-            from core.runner import run_full_pipeline
-            file_bytes = st.session_state.get("uploaded_file_bytes")
-            file_name = st.session_state.get("uploaded_file_name", f"cohort_{result.population.lower()}.xlsx")
-            new_result = run_full_pipeline(
-                file_source=file_bytes if file_bytes else file_name,
-                file_name=file_name,
+        with col_stat1:
+            st.metric("Population", result.population)
+        with col_stat2:
+            st.metric("Period", selected_period)
+        with col_stat3:
+            st.metric("Cohort Records", f"{result.total_cohort:,}")
+
+    # Regenerate reporting packages if selected period differs from active result's period
+    if selected_period != (result.period_mode or "").upper():
+        with st.spinner(f"Generating analytics and reporting packages for {result.population} ({selected_period})..."):
+            from analytics.demographics import compute_kpi_demographic_summary
+            from analytics.display_summary import compute_display_analytics
+            from reporting.package_builder import build_reporting_package
+            from reporting.summary_builder import build_export_summary
+
+            new_summary_df = build_export_summary(
+                cleaned_register=result.cleaned_register,
+                cleaned_kplhiv=result.cleaned_kplhiv,
                 population=result.population,
                 period_mode=selected_period,
-                mask_identifiers=mask_ident,
-                force_rerun=False,
             )
-            st.session_state["pipeline_result"] = new_result
+            new_kpi_summary_df = compute_kpi_demographic_summary(
+                result.cleaned_register,
+                population=result.population,
+                period_mode=selected_period,
+            )
+            dqa_exc_df = result.dqa_results.exceptions_df if result.dqa_results else None
+            new_package_paths = build_reporting_package(
+                cleaned_register=result.cleaned_register,
+                cleaned_kplhiv=result.cleaned_kplhiv,
+                population=result.population,
+                period_mode=selected_period,
+                dqa_exceptions_df=dqa_exc_df,
+                input_file_hash=result.input_file_hash,
+                config_hash=result.config_hash,
+                mask_identifiers=mask_ident,
+            )
+            new_disp = compute_display_analytics(
+                summary_df=new_summary_df,
+                reg_analyzed=result.cleaned_register,
+                kp_analyzed=result.cleaned_kplhiv,
+                population=result.population,
+                period_mode=selected_period,
+                total_cohort=result.total_cohort,
+                active_kplhiv=result.active_kplhiv,
+                kpi_summary_df=new_kpi_summary_df,
+                dqa_results=result.dqa_results,
+            )
+            result.period_mode = selected_period
+            result.summary_df = new_summary_df
+            result.package_paths = new_package_paths
+            result.display_analytics = new_disp
+            st.session_state["pipeline_result"] = result
             st.session_state["period_mode"] = selected_period
             st.rerun()
 
     st.divider()
+    st.success("**Ready for Export:** Your reporting package has been successfully generated.", icon="🎉")
 
-    st.success("🎉 **Ready for Export:** Your reporting package has been successfully generated.", icon="🎉")
-
-    # 4. Download Options
+    # 5. Download Options
     st.subheader("2. Primary Export Packages")
 
     master_path = result.package_paths.get("master_workbook")
@@ -194,7 +248,7 @@ def render_exports() -> None:
 
     st.divider()
 
-    # 5. Individual Component Downloads (Always available for DQA / Remediation / Reporting)
+    # 6. Individual Component Downloads
     st.subheader("3. Individual Component Downloads")
     st.caption("Individual workbooks for targeted facility review.")
 
@@ -327,6 +381,9 @@ def render_exports() -> None:
                 key="btn_clean_kp_master",
                 use_container_width=True,
             )
+
+    # Standard KRCS Footer
+    st.markdown(footer_html(), unsafe_allow_html=True)
 
 
 render_exports()

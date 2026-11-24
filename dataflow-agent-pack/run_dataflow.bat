@@ -1,21 +1,100 @@
 @echo off
 setlocal EnableDelayedExpansion
 
-title DATAFLOW v1.0.0 - Local KP Data Pipeline
+title DATAFLOW - Automated KP Data Pipeline
 cd /d "%~dp0"
 
 echo =======================================================
-echo    DATAFLOW v1.0.0 - Automated KP Data Pipeline
+echo    DATAFLOW - Automated KP Data Pipeline
 echo    Starting local privacy-preserving application...
 echo =======================================================
 echo.
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0run_dataflow.ps1" %*
-
-if %ERRORLEVEL% NEQ 0 (
-    echo.
-    echo [ERROR] Application terminated with error code %ERRORLEVEL%.
-    pause
+:: 1. Verify project directory and entry point
+set "PROJECT_DIR=%~dp0"
+if not exist "%PROJECT_DIR%app.py" (
+    if exist "%PROJECT_DIR%dataflow-agent-pack\app.py" (
+        cd /d "%PROJECT_DIR%dataflow-agent-pack"
+        set "PROJECT_DIR=%CD%\"
+    )
 )
 
-endlocal
+if not exist "%PROJECT_DIR%app.py" (
+    echo [ERROR] Streamlit entry point app.py not found in:
+    echo   "%PROJECT_DIR%"
+    echo Please run this script from the DataFlow project folder.
+    exit /b 1
+)
+
+:: 2. Verify Python virtual environment
+set "VENV_PYTHON=%PROJECT_DIR%.venv\Scripts\python.exe"
+if not exist "%VENV_PYTHON%" (
+    echo [ERROR] Virtual environment Python not found at:
+    echo   "%VENV_PYTHON%"
+    echo Please set up the Python virtual environment in .venv before launching DataFlow.
+    exit /b 1
+)
+
+:: 3. Execute via PowerShell launcher (Preferred: includes process control, subsecond polling, and auto browser launch)
+where powershell.exe >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%run_dataflow.ps1" %*
+    set "EXIT_CODE=!ERRORLEVEL!"
+    if !EXIT_CODE! NEQ 0 (
+        echo.
+        echo [ERROR] Application exited with code !EXIT_CODE!.
+    )
+    exit /b !EXIT_CODE!
+)
+
+:: 4. Fallback Execution in Pure Batch (if powershell.exe is unavailable)
+set "PORT=8501"
+set "HEALTH_URL=http://127.0.0.1:%PORT%/_stcore/health"
+set "APP_URL=http://127.0.0.1:%PORT%"
+
+:: Port conflict check
+netstat -ano | findstr /R /C:":%PORT% .*LISTENING" >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo.
+    echo =======================================================
+    echo  [ERROR] Port Conflict Detected on Port %PORT%!
+    echo  Port %PORT% is already in use by another process.
+    echo  Please terminate the conflicting process or use another port.
+    echo =======================================================
+    echo.
+    exit /b 1
+)
+
+echo [INFO] Starting Streamlit application in background...
+start /b "" "%VENV_PYTHON%" -m streamlit run "%PROJECT_DIR%app.py" --server.address=127.0.0.1 --server.port=%PORT% --browser.gatherUsageStats=false --server.headless=true
+
+echo [INFO] Waiting for startup health check at %HEALTH_URL% (up to 60s)...
+set /a ELAPSED=0
+
+:health_poll_loop
+if !ELAPSED! GEQ 60 (
+    echo.
+    echo =======================================================
+    echo  [ERROR] Startup Health Check Timed Out after 60 seconds!
+    echo  Streamlit failed to respond at %HEALTH_URL%.
+    echo =======================================================
+    echo.
+    exit /b 1
+)
+
+curl -s -f -o nul %HEALTH_URL% >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo.
+    echo [OK] Startup health check PASSED (HTTP 200 OK).
+    echo [INFO] Automatically opening default browser: %APP_URL%
+    start "" "%APP_URL%"
+    echo [INFO] DataFlow is running. Press Ctrl+C in this console to stop.
+    goto :keep_alive
+)
+
+timeout /t 1 /nobreak >nul 2>&1
+set /a ELAPSED+=1
+goto :health_poll_loop
+
+:keep_alive
+exit /b 0

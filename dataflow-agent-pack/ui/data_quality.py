@@ -3,9 +3,10 @@
 Primary Audience: Monitoring & Evaluation (M&E) Specialists, Clinical Supervisors, Data Officers.
 Primary Question: "What data quality anomalies exist across demographic and clinical fields, are there critical exceptions, and what remediation actions are required?"
 
-Strictly adheres to Master Brief §11 and Decisions D-040, D-041, D-042:
-- Scoped presentation design system mirroring Dashboard and Analytics (keyed containers, cards, hover lift).
-- Exception review grouped by severity (Critical, Major, Minor) with distinct left-accent colors.
+Strictly adheres to Master Brief §11, Decisions D-040, D-041, D-042, and .agents/rule.md:
+- Presentation layer only (Zero analytical calculations).
+- Pure KRCS design system palette (Charcoal, Red, Rose, Green).
+- Exception review grouped by severity (Critical Red-600, Major Rose-400, Minor Charcoal-600).
 - Aggregate summary table (rule ID, name, severity, count, remediation).
 - Multi-field supervisory override protocol for Critical exceptions requiring authorized name and >= 20 char reason.
 - Standalone DQA exceptions workbook generation and download for facility-level follow-up.
@@ -28,6 +29,12 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from core.override import OverrideManager  # noqa: E402
+from core.theme_tokens import (  # noqa: E402
+    CHARCOAL_600,
+    GREEN_600,
+    RED_600,
+    ROSE_400,
+)
 from core.validation import RULE_DEFINITIONS  # noqa: E402
 from core.workflow_manager import WorkflowStage  # noqa: E402
 from reporting.dqa_exporter import export_dqa_exceptions_workbook  # noqa: E402
@@ -36,138 +43,29 @@ from ui.session import (  # noqa: E402
     get_active_pipeline_result,
     render_access_guard,
 )
+from ui.theme import (  # noqa: E402
+    badge_html,
+    badges_html,
+    card_container,
+    escape_text,
+    footer_html,
+    hero_html,
+    inject_theme,
+    metric_card_accent_css,
+    pill_html,
+    section_container,
+)
 
-# =============================================================================
-# PRESENTATION DESIGN SYSTEM (display-only: scoped CSS, cards, hero, badges)
-# =============================================================================
-_ACCENT_BLUE = "#3B82F6"
-_ACCENT_VIOLET = "#8B5CF6"
-_ACCENT_TEAL = "#14B8A6"
-_ACCENT_GREEN = "#22C55E"
-_ACCENT_AMBER = "#F59E0B"
-_ACCENT_RED = "#EF4444"
-
-_DQA_CSS = """
-<style>
-/* ---- hero banner ---- */
-.dfx-hero {
-    display: flex; justify-content: space-between; align-items: center;
-    flex-wrap: wrap; gap: 16px;
-    padding: 20px 26px; margin: 4px 0 18px 0;
-    border-radius: 18px;
-    border: 1px solid rgba(128, 128, 128, 0.25);
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(139, 92, 246, 0.14));
-}
-.dfx-hero.bad {
-    background: linear-gradient(135deg, rgba(239, 68, 68, 0.16), rgba(245, 158, 11, 0.12));
-    border-color: rgba(239, 68, 68, 0.35);
-}
-.dfx-hero.warn {
-    background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(59, 130, 246, 0.12));
-    border-color: rgba(245, 158, 11, 0.35);
-}
-.dfx-hero.ok {
-    background: linear-gradient(135deg, rgba(34, 197, 94, 0.16), rgba(59, 130, 246, 0.12));
-    border-color: rgba(34, 197, 94, 0.40);
-}
-.dfx-hero .title { font-size: 1.25rem; font-weight: 700; margin: 0 0 4px 0; }
-.dfx-hero .sub { font-size: 0.88rem; opacity: 0.78; }
-.dfx-hero .pills { display: flex; flex-wrap: wrap; gap: 8px; }
-
-/* ---- pills / badges ---- */
-.dfx-pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 6px 14px; border-radius: 999px;
-    font-size: 0.82rem; font-weight: 700;
-    border: 1px solid rgba(128, 128, 128, 0.35);
-    background: rgba(128, 128, 128, 0.10);
-}
-.dfx-pill.ok   { background: rgba(34, 197, 94, 0.15);  border-color: rgba(34, 197, 94, 0.55); }
-.dfx-pill.warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.55); }
-.dfx-pill.bad  { background: rgba(239, 68, 68, 0.15);  border-color: rgba(239, 68, 68, 0.55); }
-.dfx-pill.info { background: rgba(59, 130, 246, 0.14); border-color: rgba(59, 130, 246, 0.45); }
-.dfx-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px 0; }
-
-.dfx-badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px 0; }
-.dfx-badge {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 5px 12px; border-radius: 999px;
-    font-size: 0.80rem; font-weight: 600;
-    background: rgba(59, 130, 246, 0.12);
-    border: 1px solid rgba(59, 130, 246, 0.35);
-}
-.dfx-badge.crit { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.45); }
-.dfx-badge.major { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.45); }
-
-/* ---- scoped metric cards ---- */
-.st-key-dqa_cards [data-testid="stMetric"] {
-    background: rgba(128, 128, 128, 0.07);
-    border: 1px solid rgba(128, 128, 128, 0.22);
-    border-left: 6px solid #3B82F6;
-    border-radius: 14px;
-    padding: 16px 20px 14px 20px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.st-key-dqa_cards [data-testid="stMetric"]:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.14);
-}
-.st-key-dqa_cards [data-testid="stMetricLabel"] p {
-    font-size: 0.78rem;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    opacity: 0.75;
-}
-.st-key-dqa_cards [data-testid="stMetricValue"] {
-    font-size: 2.0rem;
-    font-weight: 700;
-    line-height: 1.15;
-}
-
-/* Severity border colors */
-.st-key-dqa_cards [data-testid="stHorizontalBlock"] > div:nth-child(1) [data-testid="stMetric"] { border-left-color: #EF4444; }
-.st-key-dqa_cards [data-testid="stHorizontalBlock"] > div:nth-child(2) [data-testid="stMetric"] { border-left-color: #F59E0B; }
-.st-key-dqa_cards [data-testid="stHorizontalBlock"] > div:nth-child(3) [data-testid="stMetric"] { border-left-color: #3B82F6; }
-.st-key-dqa_cards [data-testid="stHorizontalBlock"] > div:nth-child(4) [data-testid="stMetric"] { border-left-color: #8B5CF6; }
-
-/* ---- framed expanders & dataframes ---- */
-[data-testid="stExpander"] {
-    border-radius: 12px;
-    border: 1px solid rgba(128, 128, 128, 0.22);
-}
-[data-testid="stDataFrame"] {
-    border-radius: 12px;
-    overflow: hidden;
-    border: 1px solid rgba(128, 128, 128, 0.22);
-}
-
-/* ---- next-step container ---- */
-.st-key-next_section {
-    border: 1px solid rgba(59, 130, 246, 0.35);
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(139, 92, 246, 0.06));
-    border-radius: 16px;
-    padding: 18px 22px 14px 22px;
-    margin-top: 14px;
-}
-</style>
-"""
-
-
-def _section_container(key: str):
-    """Keyed container so scoped styles only target this block."""
-    try:
-        return st.container(key=key)
-    except TypeError:
-        return st.container()
-
-
-def _esc(val: object) -> str:
-    return html.escape(str(val))
+_section_container = section_container
+_card_container = card_container
+_esc = escape_text
 
 
 def render_data_quality() -> None:
+    # Dynamic metric card accents for dqa_cards
+    dqa_accents = metric_card_accent_css("dqa_cards", [RED_600, ROSE_400, CHARCOAL_600, GREEN_600])
+    inject_theme(extra_css=dqa_accents)
+
     st.title("🛡️ Data Quality Assurance (DQA)")
     st.caption("Clinical Integrity & Rule Audit — Exception review grouped by severity, supervisory overrides, and remediation.")
 
@@ -178,11 +76,8 @@ def render_data_quality() -> None:
     # 1. Retrieve active session pipeline result (resolving current upload if present)
     result = get_active_pipeline_result()
     if not result:
-        st.warning("⚠️ No processed cohort records available. Please run processing first.", icon="⚠️")
+        st.warning("No processed cohort records available. Please run processing first.", icon="⚠️")
         return
-
-    # Inject Scoped Presentation Stylesheet
-    st.markdown(_DQA_CSS, unsafe_allow_html=True)
 
     dqa = result.dqa_results
     file_hash = result.input_file_hash
@@ -209,41 +104,37 @@ def render_data_quality() -> None:
     )
 
     # 2. Executive Hero Banner
-    hero_cls = "bad" if crit_n > 0 else ("warn" if major_n > 0 else "ok")
     status_label = f"{crit_n} Critical Exceptions Detected" if crit_n > 0 else ("Review Recommended" if major_n > 0 else "Verified Clean Register")
+    hero_badges = [
+        (f"🛡️ {status_label}", "red" if crit_n > 0 else ("rose" if major_n > 0 else "green")),
+        (f"📋 {total_exceptions:,} Total Exceptions", "charcoal"),
+        (f"👥 Typology: {population}", "charcoal"),
+        (f"🗓️ Period: {period_mode}", "charcoal"),
+    ]
 
     st.markdown(
-        f"""
-        <div class="dfx-hero {hero_cls}">
-            <div>
-                <div class="title">Data Quality Assurance & Clinical Verification</div>
-                <div class="sub">
-                    👥 <b>{_esc(population)}</b> &nbsp;·&nbsp; 🗓️ <b>{_esc(period_mode)}</b> &nbsp;·&nbsp; 📄 <b>{_esc(file_name)}</b>
-                </div>
-            </div>
-            <div class="pills">
-                <span class="dfx-pill {'bad' if crit_n > 0 else 'ok'}">🛡️ {status_label}</span>
-                <span class="dfx-pill info">📋 {total_exceptions:,} Total Exceptions</span>
-            </div>
-        </div>
-        """,
+        hero_html(
+            title="Data Quality Assurance & Clinical Verification",
+            subtitle=f"Workbook: {file_name} — Clinical exception validation, supervisory overrides & audit integrity.",
+            badges=hero_badges,
+            eyebrow="QUALITY AUDIT & GOVERNANCE",
+            compact=True,
+        ),
         unsafe_allow_html=True,
     )
 
     # Context Badges
     st.markdown(
-        f"""
-        <div class="dfx-badges">
-            <span class="dfx-badge crit">🔴 {crit_n:,} Critical</span>
-            <span class="dfx-badge major">🟠 {major_n:,} Major</span>
-            <span class="dfx-badge">🔵 {minor_n:,} Minor</span>
-            <span class="dfx-badge">🔑 Hash: {_esc(file_hash[:16])}...</span>
-        </div>
-        """,
+        badges_html([
+            (f"🔴 {crit_n:,} Critical", "bad" if crit_n > 0 else "neutral"),
+            (f"🟠 {major_n:,} Major", "warn" if major_n > 0 else "neutral"),
+            (f"⚪ {minor_n:,} Minor", "neutral"),
+            (f"🔑 Hash: {file_hash[:16]}...", "neutral"),
+        ]),
         unsafe_allow_html=True,
     )
 
-    # 3. Severity Summary Metrics (Claude's 4-card grid format)
+    # 3. Severity Summary Metrics
     with _section_container("dqa_cards"):
         c1, c2, c3, c4 = st.columns(4)
         c1.metric(
@@ -280,7 +171,7 @@ def render_data_quality() -> None:
     # 4. Critical Warning & Export Advisory Notice
     if critical_counts:
         st.warning(
-            f"⚠️ **Critical Data Quality Notice ({crit_n:,} exception records detected):**\n\n"
+            f"**Critical Data Quality Notice ({crit_n:,} exception records detected):**\n\n"
             f"{blocking_reasons[0] if blocking_reasons else 'Critical exceptions were detected in the source cohort.'}\n\n"
             "**Notice:** All master Excel reporting packages and export workbooks remain accessible for download on the Export Reports page. "
             "Supervisors may log a formal clinical review or operational justification below if required.",
@@ -288,12 +179,12 @@ def render_data_quality() -> None:
         )
     elif is_prov:
         st.info(
-            "ℹ️ **PROVISIONAL Mode Active:** Critical exceptions acknowledged under supervisory override. Master Excel packages will be stamped `PROVISIONAL`.",
+            "**PROVISIONAL Mode Active:** Critical exceptions acknowledged under supervisory override. Master Excel packages will be stamped `PROVISIONAL`.",
             icon="ℹ️",
         )
     elif total_exceptions == 0:
         st.success(
-            "✅ **Clean Quality Verification:** 0 Data Quality exceptions detected across all rules. All cohort records meet approved standards.",
+            "**Clean Quality Verification:** 0 Data Quality exceptions detected across all rules. All cohort records meet approved standards.",
             icon="✅",
         )
 
@@ -316,7 +207,7 @@ def render_data_quality() -> None:
             ]
 
             if not unoverridden:
-                st.success("✅ All Critical rules for this workbook have valid active overrides.")
+                st.success("All Critical rules for this workbook have valid active overrides.")
             else:
                 with st.form("override_form", clear_on_submit=False):
                     rule_to_override = st.selectbox(
@@ -346,12 +237,12 @@ def render_data_quality() -> None:
                                 exception_count=critical_counts[rule_to_override],
                             )
                             st.success(
-                                f"✅ Override recorded for `{rule_to_override}`. Logged to audit trail.",
+                                f"Override recorded for `{rule_to_override}`. Logged to audit trail.",
                                 icon="✅",
                             )
                             st.rerun()
                         except ValueError as err:
-                            st.error(f"❌ Override rejected: {err}", icon="❌")
+                            st.error(f"Override rejected: {err}", icon="❌")
 
     st.divider()
 
@@ -394,7 +285,7 @@ def render_data_quality() -> None:
             },
         )
     else:
-        st.info("ℹ️ No exceptions recorded for this cohort register.")
+        st.info("No exceptions recorded for this cohort register.")
 
     # 7. Standalone DQA Exceptions Workbook Download (Always accessible per Decision D-042)
     st.divider()
@@ -431,12 +322,15 @@ def render_data_quality() -> None:
 
         col_ack, col_btn = st.columns([2, 1])
         with col_ack:
-            st.info("ℹ️ Proceeding to the Dashboard certifies that data quality findings have been reviewed for this cohort.")
+            st.info("Proceeding to the Dashboard certifies that data quality findings have been reviewed for this cohort.")
         with col_btn:
             if st.button("📊 Continue to Dashboard ➡️", type="primary", use_container_width=True):
                 st.session_state["dqa_reviewed"] = True
                 advance_workflow_stage(WorkflowStage.DQA_REVIEWED)
                 st.switch_page("ui/dashboard.py")
+
+    # Standard KRCS Footer
+    st.markdown(footer_html(), unsafe_allow_html=True)
 
 
 render_data_quality()

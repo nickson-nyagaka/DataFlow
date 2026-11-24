@@ -5,24 +5,29 @@ Implements:
 - Master Brief §3 (Sidebar Reorganization: 6 Workflow pages + 2 System pages).
 - Master Brief §4 & §5 (Strict sequential workflow & centralized access gating).
 - Master Brief §17 & §18 (Active Session overview, checklist, and New Session reset).
+- DataFlow Design System (.agents/rule.md) with pure Kenya Red Cross Society palette.
 """
 
 from __future__ import annotations
 
 import streamlit as st
 
+from core.theme_tokens import CHARCOAL_400
 from core.workflow_manager import WorkflowStage, can_access_page, get_workflow_checklist
 from ui.session import get_current_workflow_stage, init_session_state, reset_session
+from ui.theme import inject_theme
+import analytics.visualizations.theme  # noqa: F401 - Register 'krcs' Plotly template globally
 
 st.set_page_config(
-    page_title="DATAFLOW — Automated Reporting System",
+    page_title="DATAFLOW — Automated Data Management System",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# Initialize session state machine
+# Initialize session state machine and universal theme
 init_session_state()
+inject_theme()
 
 # Define navigation structure strictly ordered per Master Brief §3
 pages = {
@@ -43,7 +48,18 @@ pages = {
 # Sidebar Session Controls & Branding per Master Brief §3 & §17
 with st.sidebar:
     st.markdown("### 📊 DATAFLOW")
-    st.caption("Automated Key Population Reporting")
+    st.caption("Automated Data Management, Cleaning, Analytics & Reporting System\n\n**Kenya Red Cross Society**")
+
+    # Light / Dark Theme Mode Toggle (☀️ Sun / 🌙 Moon)
+    current_theme = st.session_state.get("theme_mode", "light")
+    is_dark = (current_theme == "dark")
+    toggle_icon = "☀️" if is_dark else "🌙"
+    toggle_label = f"{toggle_icon} {'Light Mode' if is_dark else 'Dark Mode'}"
+    toggle_help = "Switch to Light Mode" if is_dark else "Switch to Dark Mode"
+    if st.button(toggle_label, use_container_width=True, key="theme_toggle_btn", help=toggle_help):
+        st.session_state["theme_mode"] = "light" if is_dark else "dark"
+        st.rerun()
+
     st.divider()
 
     st.markdown("#### 🧭 Active Session")
@@ -54,18 +70,18 @@ with st.sidebar:
     has_active_session = current_stage != WorkflowStage.EMPTY or bool(fname)
 
     if not has_active_session:
-        st.info("ℹ️ **NO ACTIVE SESSION**\n\nUpload a cohort register to begin.", icon="ℹ️")
+        st.info("**NO ACTIVE SESSION**\n\nUpload a cohort register to begin.", icon="ℹ️")
     else:
         badge_color = {
             WorkflowStage.EMPTY: "gray",
-            WorkflowStage.UPLOADED: "blue",
-            WorkflowStage.PROCESSING: "orange",
+            WorkflowStage.UPLOADED: "red",
+            WorkflowStage.PROCESSING: "red",
             WorkflowStage.PROCESSED: "green",
             WorkflowStage.DQA_REVIEWED: "green",
             WorkflowStage.DASHBOARD_VIEWED: "green",
             WorkflowStage.ANALYTICS_VIEWED: "green",
-            WorkflowStage.EXPORT_READY: "violet",
-            WorkflowStage.COMPLETED: "rainbow",
+            WorkflowStage.EXPORT_READY: "green",
+            WorkflowStage.COMPLETED: "green",
         }.get(current_stage, "gray")
 
         st.markdown(f"**Status:** :{badge_color}[{current_stage.value.upper()}]")
@@ -102,7 +118,7 @@ with st.sidebar:
             elif icon == "●":
                 st.markdown(f"&nbsp;&nbsp;:{badge_color}[`{icon}` **{title}**]")
             else:
-                st.markdown(f"&nbsp;&nbsp;`{icon}` <span style='color:gray'>{title}</span>", unsafe_allow_html=True)
+                st.markdown(f"&nbsp;&nbsp;`{icon}` <span style='color:{CHARCOAL_400}'>{title}</span>", unsafe_allow_html=True)
 
     st.divider()
 

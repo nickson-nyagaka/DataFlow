@@ -60,71 +60,35 @@ def compute_prep_indicators(df: pd.DataFrame, compat: CompatSwitches | None = No
     initiate_variants = ["Initiated", "initiated"]
     disc_variants = ["Discontinued", "discontinued"]
 
-    # Q1: unique per peer in Q1
-    res["prep_q1"] = np.where(
-        any_in_unique_allrows(res, q1_cols, active_prep, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_refill_q1"] = np.where(
-        any_in_unique_allrows(res, q1_cols, refill_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_initiate_q1"] = np.where(
-        any_in_unique_allrows(res, q1_cols, initiate_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_restart_q1"] = np.where(
-        any_in_unique_allrows(res, q1_cols, restart_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_switched_q1"] = np.where(
-        any_in_unique_allrows(res, q1_cols, switched_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_disc_q1"] = np.where(
-        any_in_unique_allrows(res, q1_cols, disc_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
+    def _has_val(cols: list[str], val_list: list[str]) -> pd.Series:
+        if not cols:
+            return pd.Series(False, index=res.index)
+        if case_insens:
+            norm_vals = [str(v).strip().lower() for v in val_list]
+            return (
+                res[cols]
+                .apply(lambda col: col.astype(str).str.strip().str.lower().isin(norm_vals))
+                .any(axis=1)
+            )
+        return res[cols].isin(val_list).any(axis=1)
 
-    # Q2: unique per peer in Q2
-    res["prep_q2"] = np.where(
-        any_in_unique_allrows(res, q2_cols, active_prep, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_refill_q2"] = np.where(
-        any_in_unique_allrows(res, q2_cols, refill_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_initiate_q2"] = np.where(
-        any_in_unique_allrows(res, q2_cols, initiate_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_restart_q2"] = np.where(
-        any_in_unique_allrows(res, q2_cols, restart_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_switched_q2"] = np.where(
-        any_in_unique_allrows(res, q2_cols, switched_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
-    res["prep_disc_q2"] = np.where(
-        any_in_unique_allrows(res, q2_cols, disc_variants, case_insensitive=case_insens),
-        1,
-        0,
-    )
+    # Q1: encounter row-level PrEP status
+    res["prep_q1"] = np.where(_has_val(q1_cols, active_prep), 1, 0)
+    res["prep_refill_q1"] = np.where(_has_val(q1_cols, refill_variants), 1, 0)
+    res["prep_initiate_q1"] = np.where(_has_val(q1_cols, initiate_variants), 1, 0)
+    res["prep_restart_q1"] = np.where(_has_val(q1_cols, restart_variants), 1, 0)
+    res["prep_switched_q1"] = np.where(_has_val(q1_cols, switched_variants), 1, 0)
+    res["prep_disc_q1"] = np.where(_has_val(q1_cols, disc_variants), 1, 0)
 
-    # SEM: summation of Q1 + Q2
-    res["prep_sem"] = res["prep_q1"] + res["prep_q2"]
+    # Q2: encounter row-level PrEP status
+    res["prep_q2"] = np.where(_has_val(q2_cols, active_prep), 1, 0)
+    res["prep_refill_q2"] = np.where(_has_val(q2_cols, refill_variants), 1, 0)
+    res["prep_initiate_q2"] = np.where(_has_val(q2_cols, initiate_variants), 1, 0)
+    res["prep_restart_q2"] = np.where(_has_val(q2_cols, restart_variants), 1, 0)
+    res["prep_switched_q2"] = np.where(_has_val(q2_cols, switched_variants), 1, 0)
+    res["prep_disc_q2"] = np.where(_has_val(q2_cols, disc_variants), 1, 0)
+
+    # SEM: active in semester (at least once in semester)
+    res["prep_sem"] = np.where((res["prep_q1"] + res["prep_q2"]) >= 1, 1, 0)
 
     return res

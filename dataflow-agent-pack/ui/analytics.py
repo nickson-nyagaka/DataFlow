@@ -3,9 +3,10 @@
 Primary Audience: Monitoring & Evaluation (M&E) Specialists, Data Analysts, Epidemiologists.
 Primary Question: "What exactly is happening, where is it happening, which indicators are affected, and what explains the differences?"
 
-Strictly adheres to Master Brief §11 and Decisions D-040/D-041:
+Strictly adheres to Master Brief §11, Decisions D-040/D-041, and .agents/rule.md:
 - Pure presentation layer: consumes pre-computed results in PipelineResult and display_analytics.
 - STRICT CONSTRAINT: Zero analytical calculations, groupby, or formulas in ui/.
+- Pure KRCS design system palette (Charcoal, Red, Rose, Green).
 - Adheres strictly to typology-specific age and sex demographic business rules.
 """
 
@@ -26,6 +27,7 @@ import pandas as pd  # noqa: E402
 import plotly.graph_objects as go  # noqa: E402
 import streamlit as st  # noqa: E402
 
+from analytics.demographics import compute_kpi_demographic_summary  # noqa: E402
 from analytics.display_summary import (  # noqa: E402
     append_total_row,
     extract_art_cascade,
@@ -36,12 +38,63 @@ from analytics.display_summary import (  # noqa: E402
     extract_prep_cascade,
     style_table_with_total_row,
 )
+from reporting.summary_builder import build_export_summary  # noqa: E402
 from analytics.visualizations.charts import (  # noqa: E402
     create_cascade_funnel,
     create_grouped_bar,
     create_population_pyramid,
     create_treemap,
     create_waterfall_chart,
+)
+import importlib
+import core.theme_tokens  # noqa: E402
+if not hasattr(core.theme_tokens, "CHART_PALETTE_12"):
+    importlib.reload(core.theme_tokens)
+
+from core.theme_tokens import (  # noqa: E402
+    CHARCOAL_100,
+    CHARCOAL_200,
+    CHARCOAL_300,
+    CHARCOAL_400,
+    CHARCOAL_600,
+    CHARCOAL_700,
+    CHARCOAL_800,
+    CHARCOAL_900,
+    CHART_CASCADE_STAGES,
+    CHART_CATEGORICAL,
+    CHART_COLOR_1,
+    CHART_COLOR_2,
+    CHART_COLOR_3,
+    CHART_COLOR_4,
+    CHART_COLOR_5,
+    CHART_COLOR_6,
+    CHART_COLOR_7,
+    CHART_COLOR_8,
+    CHART_COLOR_9,
+    CHART_COLOR_10,
+    CHART_COLOR_11,
+    CHART_COLOR_12,
+    CHART_HTS_STAGES,
+    CHART_SEQUENTIAL,
+    CHART_SEX,
+    GREEN_600,
+    GREEN_900,
+    METRIC_COLORS,
+    PLOTLY_FONT_FAMILY,
+    RED_600,
+    RED_700,
+    RED_800,
+    RED_900,
+    ROSE_400,
+    ROSE_500,
+    WHITE,
+    get_metric_color,
+)
+
+CHART_PALETTE_12 = getattr(
+    core.theme_tokens,
+    "CHART_PALETTE_12",
+    getattr(core.theme_tokens, "CHART_CATEGORICAL", []),
 )
 from core.workflow_manager import WorkflowStage  # noqa: E402
 from ui.session import (  # noqa: E402
@@ -50,143 +103,72 @@ from ui.session import (  # noqa: E402
     get_current_workflow_stage,
     render_access_guard,
 )
+from ui.theme import (  # noqa: E402
+    badge_html,
+    badges_html,
+    card_container,
+    escape_text,
+    footer_html,
+    hero_html,
+    inject_theme,
+    metric_card_accent_css,
+    pill_html,
+    section_container,
+)
 
-
-# =============================================================================
-# PRESENTATION DESIGN SYSTEM (display-only: colours, CSS, layout polish)
-# =============================================================================
-# Every section is wrapped in a keyed container (st-key-<name>) so the CSS below
-# only touches that section. Each section owns an accent palette that is reused
-# by its KPI cards and its charts, so cards and charts always match.
+# Section accent mappings strictly following the modern 12-color BI palette
 _SECTION_ACCENTS: dict[str, list[str]] = {
-    "hts_section": ["#3B82F6", "#22C55E", "#EF4444", "#8B5CF6"],
-    "prep_section": ["#06B6D4", "#22C55E", "#3B82F6", "#14B8A6", "#8B5CF6", "#F97316"],
-    "art_section": ["#6366F1", "#3B82F6", "#14B8A6", "#22C55E"],
-    "clin_section": ["#F59E0B", "#EF4444", "#22C55E", "#8B5CF6"],
-    "comm_section": ["#0EA5E9", "#EC4899", "#F59E0B", "#10B981", "#8B5CF6", "#EF4444"],
-    "demo_section": ["#3B82F6", "#EC4899"],
+    "hts_section": [CHART_COLOR_1, CHART_COLOR_2, CHART_COLOR_11, CHART_COLOR_7],
+    "prep_section": [CHART_COLOR_1, CHART_COLOR_2, CHART_COLOR_12, CHART_COLOR_5, CHART_COLOR_8, CHART_COLOR_11],
+    "art_section": [CHART_COLOR_4, CHART_COLOR_1, CHART_COLOR_5, CHART_COLOR_7],
+    "clin_section": [CHART_COLOR_1, CHART_COLOR_11, CHART_COLOR_7, CHART_COLOR_10],
+    "comm_section": CHART_CATEGORICAL,
+    "demo_section": [CHART_COLOR_1, CHART_COLOR_3],
 }
 
-# HTS stage colours (cards, bar chart and badges stay consistent)
-_HTS_COLORS = {
-    "Tested": "#3B82F6",         # blue
-    "Negative": "#22C55E",       # green
-    "Positive": "#EF4444",       # red
-    "Linked to ART": "#8B5CF6",  # violet
-}
+_HTS_COLORS = CHART_HTS_STAGES
+_MALE_COLOR = CHART_SEX["Male"]
+_FEMALE_COLOR = CHART_SEX["Female"]
 
-_MALE_COLOR = "#3B82F6"
-_FEMALE_COLOR = "#EC4899"
-
-_CARD_CSS_TEMPLATE = """
-.st-key-__K__ [data-testid="stMetric"] {
-    background: rgba(128, 128, 128, 0.07);
-    border: 1px solid rgba(128, 128, 128, 0.22);
-    border-left: 6px solid #3B82F6;
-    border-radius: 14px;
-    padding: 16px 20px 14px 20px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.st-key-__K__ [data-testid="stMetric"]:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.14);
-}
-.st-key-__K__ [data-testid="stMetricLabel"] p {
-    font-size: 0.78rem;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    opacity: 0.75;
-}
-.st-key-__K__ [data-testid="stMetricValue"] {
-    font-size: 2.1rem;
-    font-weight: 700;
-    line-height: 1.15;
-}
-.st-key-__K__ button[data-baseweb="tab"] { font-weight: 600; }
-.st-key-__K__ [data-testid="stPlotlyChart"] {
-    border: 1px solid rgba(128, 128, 128, 0.18);
-    border-radius: 14px;
-    padding: 6px;
-}
-.st-key-__K__ [data-testid="stExpander"] {
-    border-radius: 12px;
-    border: 1px solid rgba(128, 128, 128, 0.22);
-}
-.st-key-__K__ [data-testid="stDataFrame"] {
-    border-radius: 12px;
-    overflow: hidden;
-}
-"""
+_section_container = section_container
+_card_container = card_container
+_esc = escape_text
 
 
 def _build_css() -> str:
     """Assemble the scoped stylesheet for every analytics section."""
-    parts = ["<style>"]
+    parts = []
     for key, accents in _SECTION_ACCENTS.items():
-        parts.append(_CARD_CSS_TEMPLATE.replace("__K__", key))
-        for i, color in enumerate(accents, start=1):
-            parts.append(
-                f'.st-key-{key} [data-testid="stHorizontalBlock"] > div:nth-child({i}) '
-                f'[data-testid="stMetric"] {{ border-left-color: {color}; }}'
-            )
-    # Summary tables section (7 & 8)
-    parts.append(
-        '.st-key-tables_section [data-testid="stDataFrame"] {'
-        " border: 1px solid rgba(128,128,128,0.22); border-radius: 12px; overflow: hidden; }"
-    )
-    # Context badges (shared by every section)
+        parts.append(metric_card_accent_css(key, accents))
     parts.append(
         """
-.dfx-badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px 0; }
-.dfx-badge {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 4px 12px; border-radius: 999px;
-    font-size: 0.78rem; font-weight: 600;
-    background: rgba(59, 130, 246, 0.12);
-    border: 1px solid rgba(59, 130, 246, 0.35);
-}
-.dfx-badge.filter {
-    background: rgba(245, 158, 11, 0.14);
-    border-color: rgba(245, 158, 11, 0.45);
-}
-"""
+        .st-key-tables_section [data-testid="stDataFrame"] {
+            border: 1px solid rgba(128, 128, 128, 0.22);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+        """
     )
-    parts.append("</style>")
     return "\n".join(parts)
 
 
-def _section_container(key: str):
-    """Keyed container so the CSS above only touches this section.
-
-    Streamlit < 1.39 does not support container keys; in that case we fall back
-    to a plain container (everything still renders, the card styling just does
-    not apply).
-    """
-    try:
-        return st.container(key=key)
-    except TypeError:
-        return st.container()
-
-
 def _badges_html(population: str, period_mode: str | None, filter_tags: list[str]) -> str:
-    """Small chip row showing the active cohort, period and filters."""
-    chips = [f'<span class="dfx-badge">👥 {html.escape(str(population))}</span>']
+    """Chip row showing the active cohort, period, and filters."""
+    chips = [(f"👥 {_esc(population)}", "neutral")]
     if period_mode:
-        chips.append(f'<span class="dfx-badge">🗓️ {html.escape(str(period_mode))}</span>')
+        chips.append((f"🗓️ {_esc(period_mode)}", "neutral"))
     for tag in filter_tags:
-        chips.append(f'<span class="dfx-badge filter">🔎 {html.escape(tag)}</span>')
-    return f'<div class="dfx-badges">{"".join(chips)}</div>'
+        chips.append((f"🔎 {tag}", "warn"))
+    return badges_html(chips)
 
 
 def _palette(key: str, n: int) -> list[str]:
     """Section accent colours, cycled to exactly n items."""
-    colors = _SECTION_ACCENTS.get(key, ["#3B82F6"])
+    colors = _SECTION_ACCENTS.get(key, CHART_CATEGORICAL)
     return [colors[i % len(colors)] for i in range(n)]
 
 
-def _fmt_num(v):
+def _fmt_num(v: object) -> object:
     """Thousands-separated number for tables; leaves non-numbers untouched."""
     return f"{v:,}" if isinstance(v, (int, float)) else v
 
@@ -194,56 +176,61 @@ def _fmt_num(v):
 def _polish_figure(fig: go.Figure, height: int = 440) -> go.Figure:
     """Layout-only polish applied on top of a chart built in analytics.visualizations."""
     fig.update_layout(
+        template="krcs",
         height=height,
         margin=dict(l=20, r=20, t=70, b=30),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=14),
-        hoverlabel=dict(font_size=13),
+        font=dict(family=PLOTLY_FONT_FAMILY, size=13, color=CHARCOAL_800),
+        hoverlabel=dict(bgcolor=CHARCOAL_900, font=dict(color=WHITE, size=12, family=PLOTLY_FONT_FAMILY), bordercolor=CHARCOAL_700),
         title_x=0.01,
     )
-    fig.update_xaxes(showgrid=False)
-    fig.update_yaxes(gridcolor="rgba(128,128,128,0.20)", zeroline=False)
+    fig.update_xaxes(showgrid=False, zeroline=False, showline=True, linecolor="rgba(100, 116, 139, 0.25)", linewidth=1)
+    fig.update_yaxes(showgrid=False, zeroline=False, showline=True, linecolor="rgba(100, 116, 139, 0.25)", linewidth=1)
     return fig
 
 
 def _style_bar_figure(fig: go.Figure, colors: list[str], height: int = 440, bargap: float = 0.35) -> go.Figure:
-    """Colour-coded vertical bars with value labels and clean hover."""
+    """Colour-coded vertical bars with rounded corners, value labels and clean hover."""
+    for trace in fig.data:
+        if getattr(trace, "type", "") == "bar":
+            trace.marker.cornerradius = 4
     fig.update_traces(
         selector=dict(type="bar"),
         marker_color=colors,
         marker_line_width=0,
         texttemplate="%{y:,}",
         textposition="outside",
-        textfont=dict(size=14),
+        textfont=dict(size=12, color=CHARCOAL_800, family=PLOTLY_FONT_FAMILY),
         cliponaxis=False,
         hovertemplate="<b>%{x}</b><br>%{y:,}<extra></extra>",
     )
     fig.update_layout(bargap=bargap, showlegend=False)
-    fig.update_yaxes(rangemode="tozero", tickformat="d")
+    fig.update_yaxes(rangemode="tozero", tickformat="d", showgrid=False)
+    fig.update_xaxes(showgrid=False)
     return _polish_figure(fig, height=height)
 
 
 def _style_funnel_figure(fig: go.Figure, colors: list[str], height: int = 460) -> go.Figure:
-    """Gradient-coloured funnel; labels show the count and % of the previous stage."""
+    """Gradient-coloured funnel using modern BI cascade stages."""
     fig.update_traces(
         selector=dict(type="funnel"),
         marker=dict(color=colors),
         textinfo="value+percent previous",
-        textfont=dict(size=15, color="white"),
-        connector=dict(line=dict(color="rgba(128,128,128,0.35)", width=1)),
+        textfont=dict(size=13, color=WHITE, family=PLOTLY_FONT_FAMILY),
+        connector=dict(line=dict(color="rgba(100, 116, 139, 0.35)", width=1.5, dash="dot")),
         hovertemplate="<b>%{y}</b><br>Clients: %{x:,}<extra></extra>",
     )
     return _polish_figure(fig, height=height)
 
 
 def _style_treemap_figure(fig: go.Figure, colors: list[str], height: int = 440) -> go.Figure:
-    """Coloured, borderless treemap tiles with large readable labels."""
+    """Coloured treemap tiles with large readable labels and crisp separation."""
     fig.update_traces(
         selector=dict(type="treemap"),
-        marker=dict(colors=colors, line=dict(width=3, color="rgba(0,0,0,0)")),
+        marker=dict(colors=colors, line=dict(width=2, color=WHITE)),
         textinfo="label+value",
-        textfont=dict(size=17),
+        textfont=dict(size=14, family=PLOTLY_FONT_FAMILY),
         pathbar=dict(visible=False),
         root_color="rgba(0,0,0,0)",
         hovertemplate="<b>%{label}</b><br>%{value:,}<extra></extra>",
@@ -252,37 +239,42 @@ def _style_treemap_figure(fig: go.Figure, colors: list[str], height: int = 440) 
 
 
 def _style_pyramid_figure(fig: go.Figure, height: int = 460) -> go.Figure:
-    """Blue/pink sex colours, horizontal legend and a tighter bar gap."""
+    """Modern Royal Blue / Coral Rose sex colours, rounded corners and horizontal legend."""
     for trace in fig.data:
         name = str(getattr(trace, "name", "") or "").strip().lower()
         if name.startswith("female") or name == "f":
             trace.marker.color = _FEMALE_COLOR
         elif name.startswith("male") or name == "m":
             trace.marker.color = _MALE_COLOR
+        if getattr(trace, "marker", None) is not None:
+            trace.marker.cornerradius = 4
     fig.update_layout(
         bargap=0.12,
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.01),
     )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(showgrid=False)
     return _polish_figure(fig, height=height)
 
 
 def _hts_breakdown_figure(stages: list[str], values: list[int], title: str) -> go.Figure:
     """Colour-coded bar chart for the HTS 'Complete Indicator Breakdown' tab."""
-    colors = [_HTS_COLORS.get(s, "#64748B") for s in stages]
+    colors = [_HTS_COLORS.get(s, CHART_COLOR_1) for s in stages]
     fig = go.Figure(
         go.Bar(
             x=stages,
             y=values,
-            marker=dict(color=colors, line=dict(width=0)),
+            marker=dict(color=colors, line=dict(width=0), cornerradius=4),
             text=[f"{v:,}" for v in values],
             textposition="outside",
-            textfont=dict(size=15),
+            textfont=dict(size=13, color=CHARCOAL_800, family=PLOTLY_FONT_FAMILY),
             cliponaxis=False,
             hovertemplate="<b>%{x}</b><br>Clients: %{y:,}<extra></extra>",
         )
     )
     fig.update_layout(title=dict(text=title), showlegend=False, bargap=0.35)
-    fig.update_yaxes(title_text="Clients", rangemode="tozero", tickformat=",")
+    fig.update_yaxes(title_text="Clients", rangemode="tozero", tickformat=",", showgrid=False)
+    fig.update_xaxes(showgrid=False)
     return _polish_figure(fig, height=440)
 
 
@@ -296,6 +288,9 @@ def _data_table_expander(data: dict, label: str = "📋 View data as table") -> 
 
 
 def render_analytics() -> None:
+    # Inject Scoped Theme Stylesheet
+    inject_theme(extra_css=_build_css())
+
     st.title("📊 Key Population Analytics")
     st.caption("Monitoring, Evaluation & Learning (MEL) Workbench — Pre-aggregated cascade funnels, demographic disaggregations, and facility tables.")
 
@@ -313,15 +308,30 @@ def render_analytics() -> None:
         st.warning("No active processed pipeline result found in this session. Please run processing first.")
         return
 
-    # One stylesheet for every section (scoped per section via container keys)
-    st.markdown(_build_css(), unsafe_allow_html=True)
-
     disp = result.display_analytics or {}
     population = result.population
-    period_mode = result.period_mode
+    period_mode = st.session_state.get("period_mode") or result.period_mode or "SEM"
+    period_mode = period_mode.upper()
     geo_matrix = disp.get("geography_matrix", {})
     regions_list = geo_matrix.get("regions", [])
     geo_hierarchy = geo_matrix.get("hierarchy", {})
+
+    # Top Executive Hero Banner
+    hero_badges = [
+        (f"👥 Typology: {population}", "charcoal"),
+        (f"🗓️ Period: {period_mode}", "charcoal"),
+        (f"📄 Workbook: {result.input_file_name}", "charcoal"),
+    ]
+    st.markdown(
+        hero_html(
+            title="Interactive MEL Analysis Workbench",
+            subtitle="Explore pre-aggregated cascade funnels, demographic age/sex cross-disaggregations, and geographic indicator tables.",
+            badges=hero_badges,
+            eyebrow="ANALYTICAL WORKBENCH",
+            compact=True,
+        ),
+        unsafe_allow_html=True,
+    )
 
     # =========================================================================
     # MODULE A: ANALYTICS FILTER BAR
@@ -337,6 +347,8 @@ def render_analytics() -> None:
             st.markdown("#### 🔎 Interactive Geographical & Indicator Filter Bar")
         with f_top2:
             if st.button("Reset ↺", use_container_width=True, help="Reset all filters to national view"):
+                st.session_state["sel_analytics_period"] = "SEM"
+                st.session_state["period_mode"] = "SEM"
                 st.session_state["sel_region"] = "All Regions"
                 st.session_state["sel_county"] = "All Counties"
                 st.session_state["sel_sr"] = "All Sub-Recipients"
@@ -345,7 +357,27 @@ def render_analytics() -> None:
                 st.session_state["prev_filter_county"] = "All Counties"
                 st.rerun()
 
-        f_col1, f_col2, f_col3, f_col4 = st.columns(4)
+        f_col0, f_col1, f_col2, f_col3, f_col4 = st.columns([1.2, 1.2, 1.2, 1.2, 1.4])
+
+        with f_col0:
+            period_options = ["SEM", "Q1", "Q2"]
+            active_p = st.session_state.get("period_mode") or result.period_mode or "SEM"
+            active_p = active_p.upper()
+            p_idx = period_options.index(active_p) if active_p in period_options else 0
+            selected_period = st.selectbox(
+                "Reporting Period",
+                options=period_options,
+                index=p_idx,
+                format_func=lambda x: {
+                    "SEM": "SEM (6 Months)",
+                    "Q1": "Q1 (Months 1–3)",
+                    "Q2": "Q2 (Months 4–6)",
+                }.get(x, x),
+                help="SEM = All 6 months combined | Q1 = First 3 months | Q2 = Remaining 3 months",
+                key="sel_analytics_period",
+            )
+            st.session_state["period_mode"] = selected_period
+            period_mode = selected_period
 
         with f_col1:
             region_options = ["All Regions"] + regions_list
@@ -449,61 +481,88 @@ def render_analytics() -> None:
         filter_tags.append(f"SR: {selected_sr}")
     filter_label = f" — [{', '.join(filter_tags)}]" if filter_tags else ""
 
-    # Filter all relevant underlying frames directly without groupby
-    filtered_summary = _filter_df_by_geo(result.summary_df)
-    filtered_reg = _filter_df_by_geo(result.cleaned_register)
-    filtered_kp = _filter_df_by_geo(result.cleaned_kplhiv)
-    kpi_base_df = disp.get("kpi_summary_df")
-    filtered_kpi = _filter_df_by_geo(kpi_base_df)
+    cleaned_reg = result.cleaned_register
+    cleaned_kp = result.cleaned_kplhiv
+
+    # Invalidate stale summary if previous run had legacy un-deduplicated indicators
+    if (
+        result.summary_df is not None
+        and "PREP_SEM" in result.summary_df.columns
+        and cleaned_reg is not None
+        and "prep_sem" in cleaned_reg.columns
+        and result.summary_df["PREP_SEM"].sum() > cleaned_reg["prep_sem"].sum()
+    ):
+        result.summary_df = None
+
+    # Resolve period-specific standardized summary table and KPI table with caching
+    summary_cache_key = f"_summary_{population}_{selected_period}"
+    if summary_cache_key in st.session_state:
+        period_summary_df = st.session_state[summary_cache_key]
+    else:
+        if selected_period == (result.period_mode or "SEM").upper() and result.summary_df is not None:
+            period_summary_df = result.summary_df
+        else:
+            period_summary_df = build_export_summary(
+                cleaned_register=cleaned_reg,
+                cleaned_kplhiv=cleaned_kp,
+                population=population,
+                period_mode=selected_period,
+            )
+        st.session_state[summary_cache_key] = period_summary_df
+
+    kpi_cache_key = f"_kpi_{population}_{selected_period}"
+    if kpi_cache_key in st.session_state:
+        period_kpi_df = st.session_state[kpi_cache_key]
+    else:
+        period_kpi_df = compute_kpi_demographic_summary(
+            cleaned_reg,
+            population=population,
+            period_mode=selected_period,
+        )
+        st.session_state[kpi_cache_key] = period_kpi_df
+
+    summary_df = period_summary_df
+    filtered_summary = _filter_df_by_geo(summary_df)
+    filtered_reg = _filter_df_by_geo(cleaned_reg)
+    filtered_kp = _filter_df_by_geo(cleaned_kp)
+    filtered_kpi = _filter_df_by_geo(period_kpi_df)
 
     # =========================================================================
-    # MODULE B: HIV TESTING SERVICES (HTS) CASCADE WATERFALL
+    # MODULE B: HIV TESTING SERVICES (HTS) CASCADE
     # =========================================================================
     if selected_category in ("All Indicators", "HIV Testing Services (HTS)"):
         st.divider()
 
         with _section_container("hts_section"):
-            st.subheader(f"1. HIV Testing Services (HTS) Cascade — {population} ({period_mode}){filter_label}")
-            st.caption("Sequential testing cascade from cohort registered to linkage to ART.")
+            st.subheader(f"1. HIV Testing Services (HTS) Cascade — {population}{filter_label}")
+            st.caption("Cascade of clients tested, test results (negative vs positive), and documented linkage to ART.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
 
-            if is_filtered:
-                hts_data = extract_hts_cascade(filtered_summary, period_mode, filtered_reg)
-            else:
-                hts_data = disp.get("hts_cascade", {})
+            hts_data = extract_hts_cascade(summary_df=filtered_summary, period_mode=selected_period, reg_df=filtered_reg)
+
+            col1, col2, col3, col4 = st.columns(4)
 
             tested = hts_data.get("Tested", 0)
             neg = hts_data.get("Negative", 0)
             pos = hts_data.get("Positive", 0)
             linked = hts_data.get("Linked to ART", hts_data.get("Linked", 0))
 
-            # Display-only labels with adaptive precision for low-positivity populations
-            if tested > 0 and pos > 0:
-                raw_pos_rate = (pos / tested) * 100.0
-                if raw_pos_rate >= 1.0:
-                    pos_pct = f"{raw_pos_rate:.1f}%"
-                elif raw_pos_rate >= 0.01:
-                    pos_pct = f"{raw_pos_rate:.2f}%"
-                else:
-                    pos_pct = f"{raw_pos_rate:.3f}%"
-            else:
-                pos_pct = "0.0%"
-
-            link_pct = f"{(linked / pos * 100):.1f}%" if pos > 0 else "0.0%"
             neg_pct = f"{(neg / tested * 100):.1f}%" if tested > 0 else "0.0%"
+            pos_pct_raw = (pos / tested * 100) if tested > 0 else 0.0
+            pos_pct = f"{pos_pct_raw:.2f}%" if (pos > 0 and pos_pct_raw < 0.1) else f"{pos_pct_raw:.1f}%"
+            link_pct = f"{(linked / pos * 100):.1f}%" if pos > 0 else "0.0%"
 
-            col1, col2, col3, col4 = st.columns(4)
-            col1.metric("Clients Tested", f"{tested:,}", delta="100% Volume")
-            col2.metric("Tested Negative", f"{neg:,}", delta=f"{neg_pct} Negative")
+            col1.metric("1. Clients Tested", f"{tested:,}")
+            col2.metric("2. Tested Negative", f"{neg:,}", delta=f"{neg_pct} of tested", delta_color="normal")
             col3.metric(
-                "Diagnosed Positive",
+                "3. Diagnosed Positive",
                 f"{pos:,}",
                 delta=f"{pos_pct} Positivity",
                 delta_color="inverse" if pos > 0 else "normal",
-                help=f"Total clients with confirmed HIV positive test result: {pos:,} ({pos_pct} of tested clients).",
+                help=f"Actual diagnosed positive clients: {pos:,} ({pos_pct} of {tested:,} tested).",
             )
             col4.metric(
-                "Linked to ART",
+                "4. Linked to ART",
                 f"{linked:,}",
                 delta=f"{link_pct} Linkage",
                 delta_color="normal",
@@ -534,15 +593,21 @@ def render_analytics() -> None:
                             go.Bar(
                                 x=["Tested", "Negative", "Positive"],
                                 y=[tested, neg, pos],
-                                marker=dict(color=["#3B82F6", "#22C55E", "#EF4444"], line=dict(width=0)),
+                                marker=dict(
+                                    color=[_HTS_COLORS["Tested"], _HTS_COLORS["Negative"], _HTS_COLORS["Positive"]],
+                                    line=dict(width=0),
+                                    cornerradius=4,
+                                ),
                                 text=[f"<b>{tested:,}</b>", f"<b>{neg:,}</b> ({neg_pct})", f"<b>{pos:,}</b> ({pos_pct})"],
                                 textposition="outside",
+                                textfont=dict(size=12, color=CHARCOAL_800, family=PLOTLY_FONT_FAMILY),
                                 cliponaxis=False,
                                 hovertemplate="<b>%{x}</b><br>Clients: %{y:,}<extra></extra>",
                             )
                         )
                         fig_vol.update_layout(showlegend=False, bargap=0.35, title=f"Testing Outcomes (n={tested:,})")
-                        fig_vol.update_yaxes(title_text="Clients", rangemode="tozero")
+                        fig_vol.update_yaxes(title_text="Clients", rangemode="tozero", showgrid=False)
+                        fig_vol.update_xaxes(showgrid=False)
                         st.plotly_chart(_polish_figure(fig_vol, height=440), use_container_width=True, config={"displayModeBar": False})
 
                     with col_chart_right:
@@ -552,15 +617,21 @@ def render_analytics() -> None:
                             go.Bar(
                                 x=["Diagnosed Positive", "Linked to ART"],
                                 y=[pos, linked],
-                                marker=dict(color=["#EF4444", "#8B5CF6"], line=dict(width=0)),
+                                marker=dict(
+                                    color=[_HTS_COLORS["Positive"], _HTS_COLORS["Linked to ART"]],
+                                    line=dict(width=0),
+                                    cornerradius=4,
+                                ),
                                 text=[f"<b>{pos:,}</b> ({pos_pct} Positivity)", f"<b>{linked:,}</b> ({link_pct} Linked)"],
                                 textposition="outside",
+                                textfont=dict(size=12, color=CHARCOAL_800, family=PLOTLY_FONT_FAMILY),
                                 cliponaxis=False,
                                 hovertemplate="<b>%{x}</b><br>Clients: %{y:,}<extra></extra>",
                             )
                         )
                         fig_link.update_layout(showlegend=False, bargap=0.35, title=f"Positive Cohort Linkage (n={pos:,})")
-                        fig_link.update_yaxes(range=[0, max_link * 1.35], title_text="Positive Clients")
+                        fig_link.update_yaxes(range=[0, max_link * 1.35], title_text="Positive Clients", showgrid=False)
+                        fig_link.update_xaxes(showgrid=False)
                         st.plotly_chart(_polish_figure(fig_link, height=440), use_container_width=True, config={"displayModeBar": False})
 
                     with st.expander("ℹ️ How to read these charts"):
@@ -600,9 +671,7 @@ def render_analytics() -> None:
             st.subheader(f"2. Pre-Exposure Prophylaxis (PrEP) Cascade — {population}{filter_label}")
             st.caption("Active client status, new initiations, refills, restarts, regimen switches, and discontinuations.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
-            prep_data = disp.get("prep_cascade", {})
-            if is_filtered or not prep_data or "Restarted" not in prep_data:
-                prep_data = extract_prep_cascade(filtered_summary, filtered_reg, period_mode)
+            prep_data = extract_prep_cascade(filtered_summary, filtered_reg, selected_period)
 
             p1, p2, p3, p4, p5, p6 = st.columns(6)
             p_act = prep_data.get("Active on PrEP", prep_data.get("Screened", 0))
@@ -641,7 +710,7 @@ def render_analytics() -> None:
                 st.plotly_chart(fig_prep, use_container_width=True, config={"displayModeBar": False})
                 with st.expander("ℹ️ How to read this chart"):
                     st.markdown(
-                        "- **Active on PrEP** represents unique clients who initiated, refilled, restarted, or switched (sum of Q1 + Q2 for semester, excluding continuing).\n"
+                        "- **Active on PrEP** represents unique clients who initiated, refilled, restarted, or switched (counted once per reporting period / semester, excluding continuing).\n"
                         "- **Initiated (New)** counts clients who started PrEP in the period.\n"
                         "- **Refills** counts clients receiving PrEP drug refills.\n"
                         "- **Restarted** counts clients who restarted PrEP after an interruption or gap in prevention.\n"
@@ -662,10 +731,7 @@ def render_analytics() -> None:
             st.subheader(f"3. Antiretroviral Therapy (ART) & Viral Suppression (95-95-95) — {population}{filter_label}")
             st.caption("Clinical cascade for Known Positive clients active on care and viral load suppression.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
-            if is_filtered:
-                art_data = extract_art_cascade(filtered_summary, filtered_kp, period_mode)
-            else:
-                art_data = disp.get("art_cascade", {})
+            art_data = extract_art_cascade(filtered_summary, filtered_kp, selected_period)
 
             a1, a2, a3, a4 = st.columns(4)
             kpl = art_data.get("Active KPLHIV", 0)
@@ -716,10 +782,7 @@ def render_analytics() -> None:
             st.subheader(f"4. Clinical Services Management (STI / TB) — {population}{filter_label}")
             st.caption("Routine screening, syndromic management, and treatment completion rates.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
-            if is_filtered:
-                clin_data = extract_clinical_cascade(filtered_summary, period_mode)
-            else:
-                clin_data = disp.get("clinical_cascade", {})
+            clin_data = extract_clinical_cascade(filtered_summary, selected_period)
 
             cl1, cl2, cl3, cl4 = st.columns(4)
             sti_s = clin_data.get("STI Screened", 0)
@@ -733,7 +796,6 @@ def render_analytics() -> None:
             cl4.metric("TB Screened", f"{tb_s:,}")
 
             if clin_data and (sti_s > 0 or sti_d > 0 or sti_t > 0 or tb_s > 0):
-                # Separate scales to prevent small values (e.g. 15 STI diagnosed) from disappearing
                 c_col1, c_col2 = st.columns(2)
                 with c_col1:
                     fig_sti = create_grouped_bar(
@@ -742,7 +804,7 @@ def render_analytics() -> None:
                         title=f"Sexually Transmitted Infections (STI) Pathway{filter_label}",
                         y_label="Encounter Consultations",
                     )
-                    fig_sti = _style_bar_figure(fig_sti, ["#F59E0B", "#EF4444", "#22C55E"], height=420)
+                    fig_sti = _style_bar_figure(fig_sti, [CHARCOAL_600, RED_600, GREEN_600], height=420)
                     st.plotly_chart(fig_sti, use_container_width=True, config={"displayModeBar": False})
                 with c_col2:
                     fig_tb = create_grouped_bar(
@@ -751,7 +813,7 @@ def render_analytics() -> None:
                         title=f"Tuberculosis (TB) Routine Screening{filter_label}",
                         y_label="Clients Screened",
                     )
-                    fig_tb = _style_bar_figure(fig_tb, ["#8B5CF6"], height=420, bargap=0.6)
+                    fig_tb = _style_bar_figure(fig_tb, [ROSE_400], height=420, bargap=0.6)
                     st.plotly_chart(fig_tb, use_container_width=True, config={"displayModeBar": False})
                 with st.expander("ℹ️ How to read these charts"):
                     st.markdown(
@@ -781,10 +843,7 @@ def render_analytics() -> None:
             st.subheader(f"5. Commodities Distribution & Harm Reduction — {population}{filter_label}")
             st.caption("Quantities of male condoms, lubricants, peer education contacts, and needle/syringe units (PWID).")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
-            if is_filtered:
-                comm_data = extract_commodities(filtered_summary, filtered_reg, population, period_mode)
-            else:
-                comm_data = disp.get("commodities", {})
+            comm_data = extract_commodities(filtered_summary, filtered_reg, population, selected_period)
 
             if comm_data and any(v > 0 for v in comm_data.values()):
                 comm_cols = st.columns(len(comm_data))
@@ -875,11 +934,11 @@ def render_analytics() -> None:
         if filtered_kpi is not None and not filtered_kpi.empty:
             st.markdown("---")
             st.subheader(f"8. KPI Age and Sex Cross-Disaggregation Table{filter_label}")
-            st.caption("Key programmatic indicators (Defined Package, HTS, PrEP) categorized by age band and sex (notebook Cell 84).")
+            st.caption("Key programmatic indicators (Defined Package, HTS, PrEP) categorized by age band and sex.")
             kpi_with_total = append_total_row(filtered_kpi, label_col="sr_name")
             styled_kpi = style_table_with_total_row(kpi_with_total)
             st.dataframe(styled_kpi, use_container_width=True, hide_index=True)
-        elif kpi_base_df is not None and not kpi_base_df.empty:
+        elif period_kpi_df is not None and not period_kpi_df.empty:
             st.markdown("---")
             st.subheader(f"8. KPI Age and Sex Cross-Disaggregation Table{filter_label}")
             st.info(f"No matching KPI demographic records for selected filter{filter_label}.")
@@ -888,16 +947,20 @@ def render_analytics() -> None:
     # MODULE I: WORKFLOW PROGRESSION TO REPORT EXPORTS
     # =========================================================================
     st.divider()
-    st.subheader("🏁 Next Workflow Step")
-    st.caption("Proceed to Export Reports to generate and download consolidated Global Fund packages.")
+    with _section_container("next_section"):
+        st.subheader("🏁 Next Workflow Step")
+        st.caption("Proceed to Export Reports to generate and download consolidated Global Fund packages.")
 
-    col_inf, col_btn = st.columns([2, 1])
-    with col_inf:
-        st.info("ℹ️ Navigate to Export Reports to configure reporting period and generate master Excel workbooks.")
-    with col_btn:
-        if st.button("📥 Proceed to Report Exports ➡️", type="primary", use_container_width=True):
-            advance_workflow_stage(WorkflowStage.ANALYTICS_VIEWED)
-            st.switch_page("ui/exports.py")
+        col_inf, col_btn = st.columns([2, 1])
+        with col_inf:
+            st.info("Navigate to Export Reports to configure reporting period and generate master Excel workbooks.")
+        with col_btn:
+            if st.button("📥 Proceed to Report Exports ➡️", type="primary", use_container_width=True):
+                advance_workflow_stage(WorkflowStage.ANALYTICS_VIEWED)
+                st.switch_page("ui/exports.py")
+
+    # Standard KRCS Footer
+    st.markdown(footer_html(), unsafe_allow_html=True)
 
 
 render_analytics()

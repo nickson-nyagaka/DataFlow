@@ -72,9 +72,9 @@ def init_session_state() -> None:
         "uploaded_file_hash": "",
         "uploaded_file_bytes": None,
         "population": None,
-        "period_mode": None,
+        "period_mode": "SEM",
         "population_explicitly_selected": False,
-        "period_explicitly_selected": False,
+        "period_explicitly_selected": True,
         "block_on_critical": False,
         "mask_identifiers": False,
         "pipeline_result": None,
@@ -88,6 +88,7 @@ def init_session_state() -> None:
         "override_manager": None,
         "active_page": "Upload Data",
         "analytics_context": None,
+        "theme_mode": "light",
     }
 
     for key, val in defaults.items():
@@ -190,18 +191,22 @@ def render_access_guard(page_name: str) -> bool:
     if check_page_access(page_name):
         return True
 
+    from ui.theme import inject_theme
+
+    inject_theme()
+
     current_stage = get_current_workflow_stage()
     preceding = get_required_preceding_stage(page_name)
     earliest = get_earliest_incomplete_page(current_stage)
 
     st.warning(
-        f"🔒 **{page_name} is currently locked.** Please complete **{preceding}** first.",
+        f"**{page_name} is currently locked.** Please complete **{preceding}** first.",
         icon="🔒",
     )
 
     col1, col2 = st.columns([2, 1])
     with col1:
-        st.info(f"👉 Current Workflow Position: **{current_stage.value.replace('_', ' ').title()}**")
+        st.info(f"Current Workflow Position: **{current_stage.value.replace('_', ' ').title()}**")
     with col2:
         if earliest in PAGE_SCRIPT_PATHS:
             if st.button(f"Go to {earliest} ➡️", type="primary", use_container_width=True):

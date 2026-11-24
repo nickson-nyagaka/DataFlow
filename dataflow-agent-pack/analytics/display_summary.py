@@ -62,8 +62,10 @@ def _count_flags(df: pd.DataFrame, *cols: str) -> int:
 
 def extract_hts_cascade(
     summary_df: pd.DataFrame | None = None,
-    period_mode: str = "SEM",
+    period_mode: Any = "SEM",
     reg_df: pd.DataFrame | None = None,
+    *args: Any,
+    **kwargs: Any,
 ) -> dict[str, int]:
     """Extracts HTS cascade counts (Tested, Negative, Positive, Linked) accurately from summary DataFrame or register.
 
@@ -74,6 +76,27 @@ def extract_hts_cascade(
              Linked = New_on_ART + New_on_ART_Q2, Neg = Tested - Pos
     Ensures mathematical consistency: Tested == Negative + Positive.
     """
+    # Normalize polymorphic argument orders:
+    # 1. extract_hts_cascade(summary_df, period_mode, reg_df)
+    # 2. extract_hts_cascade(summary_df, reg_df, population, period_mode)
+    if isinstance(period_mode, pd.DataFrame):
+        actual_reg = period_mode
+        actual_period = "SEM"
+        if args:
+            for a in reversed(args):
+                if isinstance(a, str) and a.upper() in ("SEM", "Q1", "Q2"):
+                    actual_period = a.upper()
+                    break
+        elif isinstance(reg_df, str) and reg_df.upper() in ("SEM", "Q1", "Q2"):
+            actual_period = reg_df.upper()
+        if "period_mode" in kwargs:
+            actual_period = str(kwargs["period_mode"]).upper()
+        reg_df = actual_reg
+        period_mode = actual_period
+    elif isinstance(period_mode, str):
+        period_mode = period_mode.upper()
+    else:
+        period_mode = "SEM"
     if (summary_df is None or summary_df.empty) and (reg_df is None or reg_df.empty):
         return {"Tested": 0, "Negative": 0, "Positive": 0, "Linked to ART": 0, "Linked": 0}
 
@@ -116,8 +139,8 @@ def extract_hts_cascade(
             tested = tested_any if tested_any > 0 else (
                 tested_sem if tested_sem > 0 else _sum_all_present(summary_df, "HTSQ1", "HTSQ2")
             )
-            pos = _sum_all_present(summary_df, "HTS_Positive", "HTS_Positive_Q2")
-            linked = _sum_all_present(summary_df, "New_on_ART", "New_on_ART_Q2")
+            pos = _sum_first_present(summary_df, "HTS_Positive_SEM", "hts_Positive_sem")
+            linked = _sum_first_present(summary_df, "New_on_ART_SEM", "Positive_art_sem")
         if tested == 0 and isinstance(reg_df, pd.DataFrame):
             if "hts_sem_any" in reg_df.columns:
                 tested = int((reg_df["hts_sem_any"] == 1).sum())
@@ -127,8 +150,12 @@ def extract_hts_cascade(
                 tested = _count_flags(reg_df, "hts_q1", "hts_q2")
         if pos == 0 and isinstance(reg_df, pd.DataFrame):
             pos = _count_flags(reg_df, "hts_Positive_q1", "hts_Positive_q2")
+        elif pos == 0 and summary_df is not None and not summary_df.empty:
+            pos = _sum_all_present(summary_df, "HTS_Positive", "HTS_Positive_Q2")
         if linked == 0 and isinstance(reg_df, pd.DataFrame):
             linked = _count_flags(reg_df, "Positive_art", "Positive_art_q2")
+        elif linked == 0 and summary_df is not None and not summary_df.empty:
+            linked = _sum_all_present(summary_df, "New_on_ART", "New_on_ART_Q2")
         neg = max(0, tested - pos)
 
     return {
@@ -157,9 +184,11 @@ def extract_prep_cascade(
                 pass
 
     if pm == "Q1":
-        prep_active = _sum_first_present(summary_df, "PREP_Q1")
-        if prep_active == 0 and isinstance(reg_df, pd.DataFrame) and "prep_q1" in reg_df.columns:
-            prep_active = int((reg_df["prep_q1"] == 1).sum())
+        prep_active = 0
+        if isinstance(reg_df, pd.DataFrame) and not reg_df.empty and "prep_q1" in reg_df.columns:
+            prep_active = _count_flags(reg_df, "prep_q1")
+        elif summary_df is not None and not summary_df.empty:
+            prep_active = _sum_first_present(summary_df, "PREP_Q1", "prep_q1")
         prep_init = _count_flags(reg_df, "prep_initiate_q1")
         prep_refill = _count_flags(reg_df, "prep_refill_q1")
         prep_restart = _count_flags(reg_df, "prep_restart_q1")
@@ -167,26 +196,28 @@ def extract_prep_cascade(
         prep_disc = _count_flags(reg_df, "prep_disc_q1")
 
     elif pm == "Q2":
-        prep_active = _sum_first_present(summary_df, "PREP_Q2")
-        if prep_active == 0 and isinstance(reg_df, pd.DataFrame) and "prep_q2" in reg_df.columns:
-            prep_active = int((reg_df["prep_q2"] == 1).sum())
+        prep_active = 0
+        if isinstance(reg_df, pd.DataFrame) and not reg_df.empty and "prep_q2" in reg_df.columns:
+            prep_active = _count_flags(reg_df, "prep_q2")
+        elif summary_df is not None and not summary_df.empty:
+            prep_active = _sum_first_present(summary_df, "PREP_Q2", "prep_q2")
         prep_init = _count_flags(reg_df, "prep_initiate_q2")
         prep_refill = _count_flags(reg_df, "prep_refill_q2")
         prep_restart = _count_flags(reg_df, "prep_restart_q2")
         prep_switched = _count_flags(reg_df, "prep_switched_q2")
         prep_disc = _count_flags(reg_df, "prep_disc_q2")
 
-    else:  # SEM: summation of Q1 + Q2
-        prep_active = _sum_first_present(summary_df, "PREP_SEM")
-        if prep_active == 0:
-            prep_active = _sum_all_present(summary_df, "PREP_Q1", "PREP_Q2")
-        if prep_active == 0 and isinstance(reg_df, pd.DataFrame):
+    else:  # SEM: unique clients receiving PrEP at least once in the semester
+        prep_active = 0
+        if isinstance(reg_df, pd.DataFrame) and not reg_df.empty:
             if "prep_sem" in reg_df.columns:
-                prep_active = int(reg_df["prep_sem"].sum())
+                prep_active = _count_flags(reg_df, "prep_sem")
             elif "prep_q1" in reg_df.columns and "prep_q2" in reg_df.columns:
-                prep_active = int(reg_df["prep_q1"].sum() + reg_df["prep_q2"].sum())
+                prep_active = _count_flags(reg_df, "prep_q1", "prep_q2")
             elif "prep_q1" in reg_df.columns:
-                prep_active = int(reg_df["prep_q1"].sum())
+                prep_active = _count_flags(reg_df, "prep_q1")
+        elif summary_df is not None and not summary_df.empty:
+            prep_active = _sum_first_present(summary_df, "PREP_SEM", "prep_sem")
 
         prep_init = _count_flags(reg_df, "prep_initiate_q1", "prep_initiate_q2")
         prep_refill = _count_flags(reg_df, "prep_refill_q1", "prep_refill_q2")
@@ -204,22 +235,70 @@ def extract_prep_cascade(
     }
 
 
+def extract_defined_package(
+    summary_df: pd.DataFrame | None = None,
+    reg_df: pd.DataFrame | None = None,
+    period_mode: str = "SEM",
+) -> int:
+    """Extracts Defined Package unique client count accurately from register or summary table.
+
+    Guarantees concordance across all periods:
+      - Q1: Unique clients achieving Defined Package in Q1
+      - Q2: Unique clients achieving Defined Package in Q2
+      - SEM: Unique clients achieving Defined Package in Q1 OR Q2 (at least once in semester)
+    """
+    pm = (period_mode or "SEM").upper()
+
+    if isinstance(reg_df, pd.DataFrame) and not reg_df.empty:
+        if pm == "Q1":
+            if "definedpackage_q1" in reg_df.columns:
+                return _count_flags(reg_df, "definedpackage_q1")
+        elif pm == "Q2":
+            if "definedpackage_q2" in reg_df.columns:
+                return _count_flags(reg_df, "definedpackage_q2")
+        else:  # SEM: unique clients receiving defined package at least once in semester
+            if "definedpackage_sem" in reg_df.columns:
+                return _count_flags(reg_df, "definedpackage_sem")
+            elif "definedpackage_q1" in reg_df.columns and "definedpackage_q2" in reg_df.columns:
+                return _count_flags(reg_df, "definedpackage_q1", "definedpackage_q2")
+            elif "definedpackage_q1" in reg_df.columns:
+                return _count_flags(reg_df, "definedpackage_q1")
+
+    if summary_df is not None and not summary_df.empty:
+        if pm == "Q1":
+            return _sum_first_present(summary_df, "DefinedPackage_Q1", "definedpackage_q1")
+        elif pm == "Q2":
+            return _sum_first_present(summary_df, "DefinedPackage_Q2", "definedpackage_q2")
+        else:  # SEM
+            dp_sem = _sum_first_present(summary_df, "DefinedPackage_SEM", "definedpackage_sem")
+            if dp_sem > 0:
+                return dp_sem
+            return max(
+                _sum_first_present(summary_df, "DefinedPackage_Q1", "definedpackage_q1"),
+                _sum_first_present(summary_df, "DefinedPackage_Q2", "definedpackage_q2"),
+            )
+
+    return 0
+
+
 def extract_art_cascade(
     summary_df: pd.DataFrame,
     kp_df: pd.DataFrame | None = None,
     period_mode: str = "SEM",
 ) -> dict[str, int]:
     """Extracts 95-95-95 ART care and viral suppression cascade metrics."""
-    is_sem = period_mode.upper() == "SEM"
+    mode = (period_mode or "SEM").upper()
     active_kplhiv = _sum_first_present(summary_df, "Total_KPLHIV")
     if active_kplhiv == 0 and isinstance(kp_df, pd.DataFrame):
         active_kplhiv = len(kp_df)
 
-    on_art = (
-        _sum_first_present(summary_df, "CurrentArt_Q2", "CurrentArt_Q1")
-        if is_sem
-        else _sum_first_present(summary_df, "CurrentArt_Q1", "CurrentArt_Q2")
-    )
+    if mode == "Q1":
+        on_art = _sum_first_present(summary_df, "CurrentArt_Q1", "CurrentArt_Q2")
+    elif mode == "Q2":
+        on_art = _sum_first_present(summary_df, "CurrentArt_Q2", "CurrentArt_Q1")
+    else:  # SEM
+        on_art = _sum_first_present(summary_df, "CurrentArt_Q2", "CurrentArt_Q1")
+
     if on_art == 0 and active_kplhiv > 0:
         on_art = active_kplhiv
 
@@ -249,17 +328,30 @@ def extract_clinical_cascade(
     period_mode: str = "SEM",
 ) -> dict[str, int]:
     """Extracts clinical screening management metrics (STI & TB)."""
-    is_sem = period_mode.upper() == "SEM"
-    if is_sem:
-        sti_s = _sum_first_present(summary_df, "STI_SCREENED_SEM", "STISCREENEDQ_1")
-        sti_d = _sum_first_present(summary_df, "STI_DIAGNOSED_SEM", "STIDiagnosid_Q1")
-        sti_t = _sum_first_present(summary_df, "STI_TREATED_SEM", "STItreated_Q1")
-        tb_s = _sum_first_present(summary_df, "TB_SCREENED_SEM", "TB_SCREENED_Q1")
-    else:
-        sti_s = _sum_first_present(summary_df, "STISCREENEDQ_1", "STI_SCREENED_SEM")
-        sti_d = _sum_first_present(summary_df, "STIDiagnosid_Q1", "STI_DIAGNOSED_SEM")
-        sti_t = _sum_first_present(summary_df, "STItreated_Q1", "STI_TREATED_SEM")
-        tb_s = _sum_first_present(summary_df, "TB_SCREENED_Q1", "TB_SCREENED_SEM")
+    mode = (period_mode or "SEM").upper()
+    if mode == "Q1":
+        sti_s = _sum_first_present(summary_df, "STISCREENEDQ_1", "STI_SCREENED_Q1", "STISCREENED_Q1")
+        sti_d = _sum_first_present(summary_df, "STIDiagnosid_Q1", "STI_DIAGNOSED_Q1", "STIDiagnosidQ_1")
+        sti_t = _sum_first_present(summary_df, "STItreated_Q1", "STI_TREATED_Q1", "STItreatedQ_1")
+        tb_s = _sum_first_present(summary_df, "TB_SCREENED_Q1", "TBSCREENED_Q1")
+    elif mode == "Q2":
+        sti_s = _sum_first_present(summary_df, "STISCREENEDQ_2", "STI_SCREENED_Q2", "STISCREENED_Q2")
+        sti_d = _sum_first_present(summary_df, "STI_DIAGNOSED_Q2", "STIDiagnosid_Q2", "STIDiagnosidQ_2")
+        sti_t = _sum_first_present(summary_df, "STI_TREATED_Q2", "STItreated_Q2", "STItreatedQ_2")
+        tb_s = _sum_first_present(summary_df, "TB_SCREENED_Q2", "TBSCREENED_Q2")
+    else:  # SEM
+        sti_s = _sum_first_present(summary_df, "STI_SCREENED_SEM", "STISCREENED_SEM")
+        sti_d = _sum_first_present(summary_df, "STI_DIAGNOSED_SEM", "STIDiagnosid_SEM")
+        sti_t = _sum_first_present(summary_df, "STI_TREATED_SEM", "STItreated_SEM")
+        tb_s = _sum_first_present(summary_df, "TB_SCREENED_SEM", "TBSCREENED_SEM")
+        if sti_s == 0:
+            sti_s = _sum_all_present(summary_df, "STISCREENEDQ_1", "STISCREENEDQ_2")
+        if sti_d == 0:
+            sti_d = _sum_all_present(summary_df, "STIDiagnosid_Q1", "STI_DIAGNOSED_Q2", "STIDiagnosid_Q2")
+        if sti_t == 0:
+            sti_t = _sum_all_present(summary_df, "STItreated_Q1", "STI_TREATED_Q2", "STItreated_Q2")
+        if tb_s == 0:
+            tb_s = _sum_all_present(summary_df, "TB_SCREENED_Q1", "TB_SCREENED_Q2")
 
     return {
         "STI Screened": sti_s,
@@ -276,23 +368,47 @@ def extract_commodities(
     period_mode: str = "SEM",
 ) -> dict[str, int]:
     """Extracts commodity distribution volumes and peer education reach."""
-    is_sem = period_mode.upper() == "SEM"
-    if is_sem:
-        condoms = _sum_first_present(summary_df, "total_condoms_SEM", "total_condoms_Q1")
-        condom_recip = _sum_first_present(summary_df, "ReceivedCondom_SEM", "ReceivedCondom_Q1")
-        peer_ed = _sum_first_present(summary_df, "PeerEducation_SEM", "PeerEducation_Q1")
-        total_nsp = _sum_first_present(summary_df, "total_nsp_SEM", "total_nsp_Q1")
-    else:
-        condoms = _sum_first_present(summary_df, "total_condoms_Q1", "total_condoms_SEM")
-        condom_recip = _sum_first_present(summary_df, "ReceivedCondom_Q1", "ReceivedCondom_SEM")
-        peer_ed = _sum_first_present(summary_df, "PeerEducation_Q1", "PeerEducation_SEM")
-        total_nsp = _sum_first_present(summary_df, "total_nsp_Q1", "total_nsp_SEM")
+    mode = (period_mode or "SEM").upper()
+    if mode == "Q1":
+        condoms = _sum_first_present(summary_df, "total_condoms_Q1", "total_condoms_q1")
+        condom_recip = _sum_first_present(summary_df, "ReceivedCondom_Q1", "ReceivedCondomQ_1")
+        peer_ed = _sum_first_present(summary_df, "PeerEducation_Q1", "PeerEducationQ_1")
+        total_nsp = _sum_first_present(summary_df, "total_nsp_Q1", "total_nsp_q1")
+    elif mode == "Q2":
+        condoms = _sum_first_present(summary_df, "total_condoms_Q2", "total_condoms_q2")
+        condom_recip = _sum_first_present(summary_df, "ReceivedCondom_Q2", "ReceivedCondomQ_2")
+        peer_ed = _sum_first_present(summary_df, "PeerEducation_Q2", "PeerEducationQ_2")
+        total_nsp = _sum_first_present(summary_df, "total_nsp_Q2", "total_nsp_q2")
+    else:  # SEM
+        condoms = _sum_first_present(summary_df, "total_condoms_SEM", "total_condoms_sem")
+        if condoms == 0:
+            condoms = _sum_all_present(summary_df, "total_condoms_Q1", "total_condoms_Q2")
+        condom_recip = _sum_first_present(summary_df, "ReceivedCondom_SEM", "ReceivedCondom_sem")
+        if condom_recip == 0:
+            if isinstance(reg_df, pd.DataFrame) and not reg_df.empty:
+                condom_recip = _count_flags(reg_df, "condoms_q1", "condoms_q2")
+            else:
+                condom_recip = _sum_all_present(summary_df, "ReceivedCondom_Q1", "ReceivedCondom_Q2")
+        peer_ed = _sum_first_present(summary_df, "PeerEducation_SEM", "PeerEducation_sem")
+        if peer_ed == 0:
+            if isinstance(reg_df, pd.DataFrame) and not reg_df.empty:
+                peer_ed = _count_flags(reg_df, "peereducation_q1", "peereducation_q2")
+            else:
+                peer_ed = _sum_all_present(summary_df, "PeerEducation_Q1", "PeerEducation_Q2")
+        total_nsp = _sum_first_present(summary_df, "total_nsp_SEM", "total_nsp_sem")
+        if total_nsp == 0:
+            total_nsp = _sum_all_present(summary_df, "total_nsp_Q1", "total_nsp_Q2")
 
     lube_cols = (
         [c for c in reg_df.columns if "lubricant_distributed" in c.lower()]
         if isinstance(reg_df, pd.DataFrame)
         else []
     )
+    if lube_cols and len(lube_cols) >= 6:
+        if mode == "Q1":
+            lube_cols = lube_cols[:3]
+        elif mode == "Q2":
+            lube_cols = lube_cols[3:6]
     lubes = (
         int(sum(pd.to_numeric(reg_df[c], errors="coerce").fillna(0).sum() for c in lube_cols))
         if lube_cols
@@ -512,12 +628,8 @@ def compute_display_analytics(
     vl_done = art_data["Viral Load Done"]
     suppressed = art_data["Suppressed (<1000 cp/ml)"]
 
-    # 4. Defined Package
-    defined_pkg = (
-        _sum_first_present(summary_df, "DefinedPackage_SEM", "DefinedPackage_Q1")
-        if is_sem
-        else _sum_first_present(summary_df, "DefinedPackage_Q1", "DefinedPackage_SEM")
-    )
+    # 4. Defined Package (Unique clients per period)
+    defined_pkg = extract_defined_package(summary_df, reg_analyzed, period_mode)
 
     # 5. Clinical Screening (STI & TB)
     clinical_data = extract_clinical_cascade(summary_df, period_mode)

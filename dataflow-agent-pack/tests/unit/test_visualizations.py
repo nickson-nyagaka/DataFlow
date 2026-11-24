@@ -97,7 +97,7 @@ def test_theme_application():
     )
     assert fig.layout.height == HEIGHT_BULLET
     assert fig.layout.autosize is True
-    assert fig.layout.hoverlabel.bordercolor == "#2C3E50"
+    assert fig.layout.hoverlabel.bordercolor in ("#2C3E50", "#353432", "#21201e")
 
 
 def test_cascade_funnel_generation():

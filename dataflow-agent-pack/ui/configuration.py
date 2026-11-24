@@ -1,6 +1,7 @@
 """DATAFLOW Configuration Page.
 
-Implements Master Brief §11:
+Implements Master Brief §11 and .agents/rule.md:
+- Pure KRCS design system palette (Charcoal, Red, Rose, Green).
 - Read-only viewer of effective YAML configurations, active compatibility switches,
   reporting templates, and validation rule registry.
 """
@@ -15,9 +16,12 @@ import streamlit as st
 from core.compat import CompatSwitches
 from core.validation import RULE_DEFINITIONS
 from ui.session import render_access_guard
+from ui.theme import footer_html, hero_html, inject_theme
 
 
 def render_configuration() -> None:
+    inject_theme()
+
     st.title("⚙️ System Configuration")
     st.caption(
         "Read-only inspection of effective configuration files, schema rules, and legacy compatibility switches."
@@ -25,6 +29,21 @@ def render_configuration() -> None:
 
     if not render_access_guard("Configuration"):
         return
+
+    st.markdown(
+        hero_html(
+            title="System & Schema Configuration Registry",
+            subtitle="Read-only inspection of YAML population schemas, reporting templates, and DQA rule definitions.",
+            badges=[
+                ("🔒 Read-Only Inspection", "charcoal"),
+                ("🛡️ 19 DQA Rules", "green"),
+                ("⚙️ 5 Typologies", "charcoal"),
+            ],
+            eyebrow="SYSTEM CONFIGURATION",
+            compact=True,
+        ),
+        unsafe_allow_html=True,
+    )
 
     tab1, tab2, tab3, tab4 = st.tabs(
         [
@@ -92,6 +111,9 @@ def render_configuration() -> None:
             for r in RULE_DEFINITIONS.values()
         ]
         st.dataframe(pd.DataFrame(rule_data), use_container_width=True, hide_index=True)
+
+    # Standard KRCS Footer
+    st.markdown(footer_html(), unsafe_allow_html=True)
 
 
 render_configuration()

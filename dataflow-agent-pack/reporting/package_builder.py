@@ -79,7 +79,7 @@ def export_run_metadata_sheet(
     )
 
     metadata_items = [
-        ("Application Version", "DATAFLOW v1.0.0"),
+        ("Application Version", "DATAFLOW v1.0.5"),
         ("Execution Timestamp", timestamp),
         ("Target Population", population.upper()),
         ("Reporting Period", period_mode.upper()),

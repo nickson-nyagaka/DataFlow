@@ -6,6 +6,68 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [1.0.5] - 2026-11-24 — Multi-Module Platform, Period Engine & Precision Validation
+
+### Added
+- **Multi-Module Platform Architecture (`launcher.py`, `run_launcher.bat`, `run_launcher.ps1`):**
+  - Gateway launcher supporting dynamic selection between Key Populations (KP) and Adolescents & Young People (AYP / AGYW).
+  - Complete session state machine isolation and workflow lifecycle protection between modules.
+  - Dedicated AYP module (`AYP/`) integrating dual-tracker ingestion (Integrated Tracker & AYPLHIV), clinical derivation, DQA validation, AGYW demographic disaggregation, and flat KPI Summary export.
+- **Dynamic KP Reporting Period Engine (`ui/analytics.py`, `ui/exports.py`):**
+  - Removed period selection during data upload; ingestion, cleaning, and DQA now process complete 6-month registers.
+  - Dynamic period selector on Analytics and Export Reports pages: Q1 (first 3 months), Q2 (remaining 3 months), and SEM (all 6 months combined).
+  - Unified analytical calculation engine ensuring 100% concordance between dashboard visualization and exported workbooks.
+- **Dedicated TG & PWID Validation Test Suite (`tests/integration/test_real_tg_pwid_validation.py`):**
+  - End-to-end integration test validating exact Defined Package, PrEP, and HTS achievements against real reference workbooks (`TG Register.xlsb`, 2,856 rows; `PWID Register_September 2026.xlsb`, 19,432 rows).
+
+### Fixed & Optimized
+- **Extra-Client Discrepancy Eradication (`analytics/common.py`):**
+  - Resolved `NaN` truthiness bug where `has_by_id = row_has.groupby(df[id_col]).transform("max")` produced `NaN` for blank UICs (e.g. PWID row 13,183), which evaluated to `True` in NumPy/Python.
+  - Appended `.fillna(row_has).astype(bool)` to guarantee records with blank/missing identifiers evaluate strictly on their individual encounter status.
+- **PrEP Multi-Encounter Deduplication (`analytics/prep.py`):**
+  - Refactored PrEP status evaluation to encounter row-level checking (`res[cols].isin(active_prep).any(axis=1)`), eliminating double-counting of clients with multiple encounter rows.
+  - Correctly captures all active statuses (Initiated, Refill, Restarted, Switched) and evaluates SEM as active at least once across either quarter.
+- **Full 3-Month Quarterly Coverage:**
+  - Guaranteed all 3 months are evaluated for Q1 across Defined Package, PrEP, HTS, STI, TB, and Condoms, ensuring clients receiving services in Month 1 (July) are 100% counted.
+- **Design System & Elevation Consistency (`core/theme_tokens.py`, `ui/theme.py`):**
+  - Unified card styling, typography tokens, and elevation box shadows across KP and AYP modules.
+  - WCAG 2.1 AA accessible contrast compliance across all text pairings and Plotly charts.
+
+---
+
+## [1.0.4] - 2026-11-20 — PrEP Cascade Updates & Chart Polish
+
+### Added
+- Added `Restarted` and `Switched` categories to PrEP cascade indicators and visualizations.
+- Updated active PrEP criteria to include initiated, refill, restart, and switch variants.
+- Integer-only axis formatting on cascade bar charts.
+
+---
+
+## [1.0.3] - 2026-11-18 — High-Throughput OpenXML Streaming
+
+### Optimized
+- Implemented direct OpenXML streaming injection for large cohort reporting packages (>500 rows), bypassing memory DOM bottlenecks.
+- Slices and injects streaming rows into master workbook and cleaned cohort workbook in milliseconds.
+
+---
+
+## [1.0.2] - 2026-11-15 — Strict Sequential Workflow & Typology Disaggregation
+
+### Added
+- Enforced strict sequential workflow stage transitions and centralized access gating.
+- Dynamic typology-aware disaggregation and multi-stage progress tracking.
+
+---
+
+## [1.0.1] - 2026-11-13 — Minor Bug Fixes & Schema Alignment
+
+### Fixed
+- Fixed column alias mappings for legacy register variants.
+- Harmonized demographic observation casing in exported summaries.
+
+---
+
 ## [1.0.0] - 2026-11-11 — Phase 7 Release (Production Hardening & Windows Deployment)
 
 ### Added

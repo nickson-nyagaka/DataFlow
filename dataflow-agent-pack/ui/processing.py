@@ -3,9 +3,10 @@
 Primary Audience: Monitoring & Evaluation (M&E) Specialists, Data Officers, Lead Analysts.
 Primary Question: "How is the automated analytical pipeline executing, are all stages progressing reliably, and what are the completion timings?"
 
-Strictly adheres to Master Brief §7, §8, §9, §10 and Decisions D-040/D-041:
-- Scoped presentation design system mirroring Dashboard and Analytics (keyed containers, cards, hover lift).
-- Real-time event-driven execution monitoring for all five analytical stages with duration tracking in minutes & seconds.
+Strictly adheres to Master Brief §7, §8, §9, §10, Decisions D-040/D-041, and .agents/rule.md:
+- Presentation layer only (Zero analytical calculations).
+- Pure KRCS design system palette (Charcoal, Red, Rose, Green).
+- Real-time event-driven execution monitoring for all five analytical stages.
 - Mathematically normalized overall pipeline progress.
 - Strict workflow gating: transitions to PROCESSED and unlocks Data Quality review.
 """
@@ -16,6 +17,7 @@ import html
 import re
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -26,195 +28,126 @@ if sys.path and sys.path[0] != _ROOT:
         sys.path.remove(_ROOT)
     sys.path.insert(0, _ROOT)
 
+import importlib
 import plotly.graph_objects as go  # noqa: E402
 import streamlit as st  # noqa: E402
 
+import core.theme_tokens  # noqa: E402
+if not hasattr(core.theme_tokens, "CHART_PALETTE_12"):
+    importlib.reload(core.theme_tokens)
+
 from core.exceptions import ProcessingStageError  # noqa: E402
 from core.runner import run_full_pipeline  # noqa: E402
+from core.theme_tokens import (  # noqa: E402
+    CHARCOAL_100,
+    CHARCOAL_400,
+    CHARCOAL_600,
+    CHARCOAL_800,
+    GREEN_600,
+    PROGRESS_GRADIENT_STOP,
+    RED_600,
+    ROSE_400,
+)
+
+CHART_PALETTE_12 = getattr(
+    core.theme_tokens,
+    "CHART_PALETTE_12",
+    getattr(core.theme_tokens, "CHART_CATEGORICAL", []),
+)
 from core.workflow_manager import WorkflowStage  # noqa: E402
 from ui.session import (  # noqa: E402
     advance_workflow_stage,
     render_access_guard,
 )
+from ui.theme import (  # noqa: E402
+    badge_html,
+    badges_html,
+    card_container,
+    escape_text,
+    footer_html,
+    hero_html,
+    inject_theme,
+    metric_card_accent_css,
+    pill_html,
+    section_container,
+)
 
-# =============================================================================
-# PRESENTATION DESIGN SYSTEM (display-only: scoped CSS, cards, hero, badges)
-# =============================================================================
-_ACCENT_BLUE = "#3B82F6"
-_ACCENT_VIOLET = "#8B5CF6"
-_ACCENT_TEAL = "#14B8A6"
-_ACCENT_GREEN = "#22C55E"
-_ACCENT_AMBER = "#F59E0B"
-_ACCENT_RED = "#EF4444"
-
-_PROCESSING_CSS = """
-<style>
-/* ---- hero banner ---- */
-.dfx-hero {
-    display: flex; justify-content: space-between; align-items: center;
-    flex-wrap: wrap; gap: 16px;
-    padding: 20px 26px; margin: 4px 0 18px 0;
-    border-radius: 18px;
-    border: 1px solid rgba(128, 128, 128, 0.25);
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(139, 92, 246, 0.14));
-}
-.dfx-hero .title { font-size: 1.25rem; font-weight: 700; margin: 0 0 4px 0; }
-.dfx-hero .sub { font-size: 0.88rem; opacity: 0.78; }
-.dfx-hero .pills { display: flex; flex-wrap: wrap; gap: 8px; }
-
-/* ---- pills / badges ---- */
-.dfx-pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 6px 14px; border-radius: 999px;
-    font-size: 0.82rem; font-weight: 700;
-    border: 1px solid rgba(128, 128, 128, 0.35);
-    background: rgba(128, 128, 128, 0.10);
-}
-.dfx-pill.ok   { background: rgba(34, 197, 94, 0.15);  border-color: rgba(34, 197, 94, 0.55); }
-.dfx-pill.warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.55); }
-.dfx-pill.bad  { background: rgba(239, 68, 68, 0.15);  border-color: rgba(239, 68, 68, 0.55); }
-.dfx-pill.info { background: rgba(59, 130, 246, 0.14); border-color: rgba(59, 130, 246, 0.45); }
-.dfx-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px 0; }
-
-.dfx-badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px 0; }
-.dfx-badge {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 5px 12px; border-radius: 999px;
-    font-size: 0.80rem; font-weight: 600;
-    background: rgba(59, 130, 246, 0.12);
-    border: 1px solid rgba(59, 130, 246, 0.35);
-}
-.dfx-badge.active {
-    background: rgba(34, 197, 94, 0.15);
-    border-color: rgba(34, 197, 94, 0.45);
-}
-
-/* ---- metric cards (Job Specs & Post-Processing Summary) ---- */
-.st-key-job_cards [data-testid="stMetric"],
-.st-key-proc_cards [data-testid="stMetric"] {
-    background: rgba(128, 128, 128, 0.07);
-    border: 1px solid rgba(128, 128, 128, 0.22);
-    border-left: 6px solid #3B82F6;
-    border-radius: 14px;
-    padding: 16px 20px 14px 20px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.st-key-job_cards [data-testid="stMetric"]:hover,
-.st-key-proc_cards [data-testid="stMetric"]:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.14);
-}
-.st-key-job_cards [data-testid="stMetricLabel"] p,
-.st-key-proc_cards [data-testid="stMetricLabel"] p {
-    font-size: 0.78rem;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    opacity: 0.75;
-}
-.st-key-job_cards [data-testid="stMetricValue"],
-.st-key-proc_cards [data-testid="stMetricValue"] {
-    font-size: 1.95rem;
-    font-weight: 700;
-    line-height: 1.15;
-}
-
-/* Card left border accents */
-.st-key-job_cards [data-testid="stHorizontalBlock"] > div:nth-child(1) [data-testid="stMetric"] { border-left-color: #3B82F6; }
-.st-key-job_cards [data-testid="stHorizontalBlock"] > div:nth-child(2) [data-testid="stMetric"] { border-left-color: #8B5CF6; }
-.st-key-job_cards [data-testid="stHorizontalBlock"] > div:nth-child(3) [data-testid="stMetric"] { border-left-color: #14B8A6; }
-.st-key-job_cards [data-testid="stHorizontalBlock"] > div:nth-child(4) [data-testid="stMetric"] { border-left-color: #F59E0B; }
-
-.st-key-proc_cards [data-testid="stHorizontalBlock"] > div:nth-child(1) [data-testid="stMetric"] { border-left-color: #3B82F6; }
-.st-key-proc_cards [data-testid="stHorizontalBlock"] > div:nth-child(2) [data-testid="stMetric"] { border-left-color: #8B5CF6; }
-.st-key-proc_cards [data-testid="stHorizontalBlock"] > div:nth-child(3) [data-testid="stMetric"] { border-left-color: #F59E0B; }
-.st-key-proc_cards [data-testid="stHorizontalBlock"] > div:nth-child(4) [data-testid="stMetric"] { border-left-color: #22C55E; }
-
-/* ---- stage ribbon container ---- */
-.dfx-stage-box {
-    background: rgba(128, 128, 128, 0.05);
-    border: 1px solid rgba(128, 128, 128, 0.20);
-    border-radius: 12px;
-    padding: 14px 18px;
-    margin-bottom: 10px;
-}
-
-/* ---- framed expanders & charts ---- */
-[data-testid="stExpander"] {
-    border-radius: 12px;
-    border: 1px solid rgba(128, 128, 128, 0.22);
-}
-[data-testid="stDataFrame"] {
-    border-radius: 12px;
-    overflow: hidden;
-    border: 1px solid rgba(128, 128, 128, 0.22);
-}
-
-/* ---- next-step container ---- */
-.st-key-next_section {
-    border: 1px solid rgba(59, 130, 246, 0.35);
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(139, 92, 246, 0.06));
-    border-radius: 16px;
-    padding: 18px 22px 14px 22px;
-    margin-top: 14px;
-}
-</style>
-"""
-
-
-def _section_container(key: str):
-    """Keyed container so scoped styles only target this block."""
-    try:
-        return st.container(key=key)
-    except TypeError:
-        return st.container()
-
-
-def _esc(val: object) -> str:
-    return html.escape(str(val))
+_section_container = section_container
+_card_container = card_container
+_esc = escape_text
 
 
 def _timings_figure(timings: dict) -> go.Figure:
-    """Compact horizontal bar chart of stage execution times."""
+    """Compact horizontal bar chart of stage execution times using Plotly 'krcs' template."""
     stages = [str(k).title() for k in timings.keys()]
     secs = list(timings.values())
+    colors = [CHART_PALETTE_12[i % len(CHART_PALETTE_12)] for i in range(len(stages))]
     fig = go.Figure(
         go.Bar(
             y=stages,
             x=secs,
             orientation="h",
-            marker=dict(color=_ACCENT_TEAL, line=dict(width=0)),
+            marker=dict(color=colors, cornerradius=4, line=dict(width=0)),
             text=[f"{v:.3f}s" for v in secs],
             textposition="outside",
             cliponaxis=False,
             hovertemplate="<b>%{y}</b><br>%{x:.3f}s<extra></extra>",
         )
     )
+    import plotly.io as pio
+    tpl = "krcs" if "krcs" in pio.templates else "plotly_white"
+    is_dark = st.session_state.get("theme_mode", "light") == "dark"
+    font_color = CHARCOAL_100 if is_dark else CHARCOAL_800
     fig.update_layout(
+        template=tpl,
         height=max(220, 46 * len(stages) + 60),
         margin=dict(l=10, r=50, t=10, b=10),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=13),
+        font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=13, color=font_color),
         showlegend=False,
         bargap=0.35,
     )
-    fig.update_xaxes(showgrid=False)
-    fig.update_yaxes(autorange="reversed", gridcolor="rgba(128,128,128,0.20)")
+    fig.update_xaxes(showgrid=False, zeroline=False)
+    fig.update_yaxes(autorange="reversed", showgrid=False, zeroline=False)
     return fig
 
 
 def render_processing() -> None:
+    # Dynamic metric card accents for job_cards and proc_cards
+    job_accents = metric_card_accent_css("job_cards", [RED_600, CHARCOAL_600])
+    proc_accents = metric_card_accent_css("proc_cards", [RED_600, CHARCOAL_600, ROSE_400, GREEN_600])
+    stage_progress_css = f"""
+    .st-key-granular_stages [data-testid="stProgressBarTrack"],
+    div[class*="st-key-stage_container_"] [data-testid="stProgressBarTrack"] {{
+        background: rgba(128, 128, 128, 0.16) !important;
+        border-radius: 999px !important;
+        height: 12px !important;
+        overflow: hidden !important;
+    }}
+    .st-key-granular_stages [data-testid="stProgressBarTrack"] > div,
+    div[class*="st-key-stage_container_"] [data-testid="stProgressBarTrack"] > div {{
+        background: linear-gradient(90deg, {GREEN_600}, {PROGRESS_GRADIENT_STOP}) !important;
+        background-color: {GREEN_600} !important;
+        border-radius: 999px !important;
+        transition: transform 0.3s ease, width 0.3s ease !important;
+    }}
+    .st-key-granular_stages [data-testid="stProgress"] [data-testid="stMarkdownContainer"] p,
+    div[class*="st-key-stage_container_"] [data-testid="stProgress"] [data-testid="stMarkdownContainer"] p {{
+        font-size: 0.86rem !important;
+        font-weight: 700 !important;
+        background: transparent !important;
+        margin-bottom: 5px !important;
+    }}
+    """
+    inject_theme(extra_css=f"{job_accents}\n{proc_accents}\n{stage_progress_css}")
+
     st.title("⚙️ Automated Pipeline Processing")
-    st.caption("Analytical Execution Engine — Orchestrate automated ingestion, cleaning, data quality assurance, and reporting.")
+    st.caption("Analytical Execution Engine — automated ingestion, cleaning, data quality assurance, and reporting.")
 
     # Guard check
     if not render_access_guard("Processing"):
         return
-
-    # Inject Scoped Presentation Stylesheet
-    st.markdown(_PROCESSING_CSS, unsafe_allow_html=True)
 
     # 1. Resolve active session context and uploaded file
     file_bytes = st.session_state.get("uploaded_file_bytes")
@@ -225,7 +158,7 @@ def render_processing() -> None:
     mask_ident = st.session_state.get("mask_identifiers", False)
 
     prior_result = st.session_state.get("pipeline_result")
-    if prior_result is not None and getattr(prior_result, "input_file_hash", "") != file_hash:
+    if prior_result is not None and file_hash and getattr(prior_result, "input_file_hash", "") and getattr(prior_result, "input_file_hash", "") != file_hash:
         prior_result = None
 
     if not population:
@@ -241,7 +174,7 @@ def render_processing() -> None:
 
     if not file_bytes and not prior_result:
         st.warning(
-            "⚠️ **No active cohort register found in memory.** Please return to the Upload page to upload a workbook.",
+            "**No active cohort register found in memory.** Please return to the Upload page to upload a workbook.",
             icon="⚠️",
         )
         if st.button("⬅️ Go to Upload Data", type="primary"):
@@ -251,27 +184,27 @@ def render_processing() -> None:
     # 2. Executive Hero Banner
     is_done = prior_result is not None
     status_text = "Completed & Verified" if is_done else "Ready to Execute"
-    status_cls = "ok" if is_done else "info"
+    status_variant = "green" if is_done else "charcoal"
+
+    hero_badges = [
+        (f"⚡ {status_text}", status_variant),
+        (f"👥 Typology: {population}", "charcoal"),
+        (f"🗓️ Period: {period_mode}", "charcoal"),
+        (f"🔒 Masking: {'Active' if mask_ident else 'Unmasked'}", "rose" if not mask_ident else "green"),
+    ]
 
     st.markdown(
-        f"""
-        <div class="dfx-hero">
-            <div>
-                <div class="title">Automated Analytical Pipeline Processing</div>
-                <div class="sub">
-                    📄 <b>{_esc(file_name)}</b> &nbsp;·&nbsp; 👥 <b>{_esc(population)}</b> &nbsp;·&nbsp; 🗓️ <b>{_esc(period_mode)}</b>
-                </div>
-            </div>
-            <div class="pills">
-                <span class="dfx-pill {status_cls}">⚡ {status_text}</span>
-                <span class="dfx-pill info">🔒 Masking: {'Active' if mask_ident else 'Unmasked'}</span>
-            </div>
-        </div>
-        """,
+        hero_html(
+            title="Automated Analytical Pipeline Processing",
+            subtitle=f"Workbook: {file_name} — Ingestion, cleaning, clinical verification & reporting assembly.",
+            badges=hero_badges,
+            eyebrow="PIPELINE EXECUTION ENGINE",
+            compact=True,
+        ),
         unsafe_allow_html=True,
     )
 
-    # 3. Job Specification Cards (Claude's KPI card format)
+    # 3. Job Specification Cards
     with _section_container("job_cards"):
         j1, j2 = st.columns(2)
         j1.metric("Target Population", population, delta="Typology")
@@ -327,7 +260,7 @@ def render_processing() -> None:
     st.markdown("### 📊 Pipeline Stage Execution Ribbons")
 
     overall_container = st.container()
-    stages_container = st.container()
+    stages_container = st.container(key="granular_stages")
 
     stage_meta = [
         ("ingestion", "📥 Stage 1: Workbook Ingestion", "Reading register & KPLHIV tracking worksheets"),
@@ -339,30 +272,43 @@ def render_processing() -> None:
 
     with overall_container:
         st.markdown("##### ⏱️ Overall Pipeline Progress")
-        overall_progress_bar = st.progress(1.0 if prior_result else 0.0)
-        overall_status_text = st.empty()
         if prior_result:
             total_m = prior_result.duration_seconds / 60.0
-            overall_status_text.markdown(f"**Progress:** `100% COMPLETED` ✅ • Total Time: **{total_m:.2f} min** ({prior_result.duration_seconds:.2f}s)")
+            total_s = prior_result.duration_seconds
+            overall_txt = f"Overall Pipeline Progress: 100% COMPLETED ✅ • Total Time: {total_m:.2f} min ({total_s:.2f}s)"
+            overall_progress_bar = st.progress(1.0, text=overall_txt)
+            overall_status_text = st.empty()
+            overall_status_text.markdown(f"**Progress:** `100% COMPLETED` ✅ • Total Time: **{total_m:.2f} min** ({total_s:.2f}s)")
         else:
+            overall_progress_bar = st.progress(0.0, text="Overall Pipeline Progress: 0% PENDING • ⏱️ 0.00s")
+            overall_status_text = st.empty()
             overall_status_text.markdown("**Progress:** `0% PENDING`")
+
+    stages_timings_dict = {}
+    if prior_result and hasattr(prior_result, "stage_timings") and prior_result.stage_timings:
+        stages_timings_dict = prior_result.stage_timings
+    elif "stage_timings" in st.session_state:
+        stages_timings_dict = st.session_state["stage_timings"]
 
     stage_placeholders: dict[str, dict[str, Any]] = {}
     with stages_container:
         for s_id, title, desc in stage_meta:
-            exp = st.container()
+            exp = st.container(key=f"stage_container_{s_id}")
             with exp:
                 header_slot = st.empty()
-                pbar_slot = st.progress(1.0 if prior_result else 0.0)
-                details_slot = st.empty()
-
-                if prior_result:
-                    dur_s = prior_result.stage_timings.get(s_id, 0.0)
-                    dur_m = dur_s / 60.0
+                dur_s = stages_timings_dict.get(s_id, 0.0)
+                dur_m = dur_s / 60.0
+                if dur_s > 0 or prior_result:
+                    stage_txt = f"100% COMPLETED • ⏱️ {dur_m:.2f} min ({dur_s:.2f}s)"
+                    pbar_slot = st.progress(1.0, text=stage_txt)
                     header_slot.markdown(f"**{title}** — :green[COMPLETED] (`100%`) • ⏱️ **{dur_m:.2f} min** ({dur_s:.2f}s)")
-                    details_slot.caption(f"✓ Execution completed in {dur_m:.2f} minutes ({dur_s:.2f} seconds)")
+                    details_slot = st.empty()
+                    details_slot.caption(f"✓ Execution completed in **{dur_m:.2f} minutes** ({dur_s:.2f} seconds) — {desc}")
                 else:
+                    stage_txt = "0% PENDING • ⏱️ 0.00s"
+                    pbar_slot = st.progress(0.0, text=stage_txt)
                     header_slot.markdown(f"**{title}** — `:gray[PENDING]`")
+                    details_slot = st.empty()
                     details_slot.caption(f"Waiting to execute: {desc}")
 
                 st.markdown("---")
@@ -378,104 +324,171 @@ def render_processing() -> None:
         advance_workflow_stage(WorkflowStage.PROCESSING)
 
         activity_logs = []
+        pipeline_t0 = time.perf_counter()
+        stage_start_times = {}
+        current_stage_progress = {}
 
-        def on_pipeline_progress(snapshot: dict[str, Any]) -> None:
-            ov_pct = snapshot.get("overall_progress", 0.0)
-            overall_progress_bar.progress(ov_pct / 100.0)
-            overall_status_text.markdown(f"**Progress:** `{int(ov_pct)}% COMPLETED`")
+        def log_event(message: str) -> None:
+            entry = f"[{time.strftime('%H:%M:%S')}] {message}"
+            activity_logs.append(entry)
+            console_placeholder.code("\n".join(activity_logs), language="bash")
 
-            curr_time = time.strftime("%H:%M:%S")
+        def stage_callback(
+            stage_id: str,
+            status: str,
+            progress: float,
+            message: str,
+            detail: str | None = None,
+        ) -> None:
+            if stage_id in stage_placeholders:
+                p_info = stage_placeholders[stage_id]
+                title = p_info["title"]
+                header_slot = p_info["header"]
+                bar_slot = p_info["bar"]
+                details_slot = p_info["details"]
 
-            for s_id, s_data in snapshot.get("stages", {}).items():
-                if s_id in stage_placeholders:
-                    p = stage_placeholders[s_id]
-                    status = s_data["status"].upper()
-                    pct = s_data["progress_pct"] / 100.0
-                    p["bar"].progress(pct)
+                clean_msg = message
+                m_match = re.search(r"\(([\d.]+)m?\s*\|\s*([\d.]+)s\)", message)
+                if m_match:
+                    clean_msg = re.sub(r"\(([\d.]+)m?\s*\|\s*([\d.]+)s\)", "", message).strip()
 
-                    color = "green" if status == "COMPLETED" else "orange" if status == "RUNNING" else "red" if status == "FAILED" else "gray"
-                    dur_s = s_data.get("duration_seconds", 0.0)
-                    dur_m = s_data.get("duration_minutes", dur_s / 60.0)
-                    time_badge = f" • ⏱️ **{dur_m:.2f} min** ({dur_s:.1f}s)" if dur_s > 0 else ""
-                    p["header"].markdown(f"**{p['title']}** — :{color}[{status}] (`{int(s_data['progress_pct'])}%`){time_badge}")
+                if status == "running":
+                    if stage_id not in stage_start_times:
+                        stage_start_times[stage_id] = time.perf_counter()
+                    target_p = min(max(progress, 0.0), 1.0)
+                    prev_p = current_stage_progress.get(stage_id, 0.0)
 
-                    detail_text = f"• **Current Operation:** {s_data['current_operation']}"
-                    if s_data.get("completed_operations"):
-                        ops = " ".join([f"`✓ {op}`" for op in s_data["completed_operations"]])
-                        detail_text += f"\n\n• **Completed:** {ops}"
-                    p["details"].markdown(detail_text)
+                    # Smooth animated glide from prev_p to target_p
+                    substeps = max(3, int(abs(target_p - prev_p) * 20))
+                    for step_idx in range(1, substeps + 1):
+                        cur_p = prev_p + (target_p - prev_p) * (step_idx / substeps)
+                        elapsed_s = time.perf_counter() - stage_start_times[stage_id]
+                        time_str = f"{elapsed_s / 60.0:.2f} min ({elapsed_s:.2f}s)" if elapsed_s >= 60 else f"{elapsed_s:.2f}s"
+                        pct = int(cur_p * 100)
+                        bar_label = f"{pct}% • ⏱️ {time_str} • {clean_msg}"
+                        bar_slot.progress(cur_p, text=bar_label)
+                        time.sleep(0.04)
 
-                    # Stream background operation to live console
-                    if status == "RUNNING":
-                        log_msg = f"[{curr_time}] ⏳ [{s_id.upper()}] {s_data['current_operation']}"
-                        if not activity_logs or activity_logs[-1] != log_msg:
-                            activity_logs.append(log_msg)
-                            console_placeholder.code("\n".join(activity_logs[-10:]), language="bash")
-                    elif status == "COMPLETED":
-                        log_msg = f"[{curr_time}] ✓ [{s_id.upper()}] {s_data['current_operation']} ({dur_s:.2f}s)"
-                        if not activity_logs or activity_logs[-1] != log_msg:
-                            activity_logs.append(log_msg)
-                            console_placeholder.code("\n".join(activity_logs[-10:]), language="bash")
+                    current_stage_progress[stage_id] = target_p
+                    elapsed_s = time.perf_counter() - stage_start_times[stage_id]
+                    time_str = f"{elapsed_s / 60.0:.2f} min ({elapsed_s:.2f}s)" if elapsed_s >= 60 else f"{elapsed_s:.2f}s"
+                    pct = int(target_p * 100)
+                    header_slot.markdown(f"**{title}** — :orange[IN PROGRESS] (`{pct}%`) • ⏱️ **{time_str}**")
+                    details_slot.info(f"{clean_msg}")
+                    log_event(f"[{stage_id.upper()}] IN PROGRESS ({pct}% | {time_str}): {clean_msg}")
+
+                elif status == "completed":
+                    prev_p = current_stage_progress.get(stage_id, 0.0)
+                    if prev_p < 1.0:
+                        substeps = max(3, int((1.0 - prev_p) * 15))
+                        for step_idx in range(1, substeps + 1):
+                            cur_p = prev_p + (1.0 - prev_p) * (step_idx / substeps)
+                            elapsed_s = time.perf_counter() - stage_start_times.get(stage_id, time.perf_counter())
+                            time_str = f"{elapsed_s:.2f}s"
+                            bar_slot.progress(cur_p, text=f"{int(cur_p * 100)}% • ⏱️ {time_str} • Finalizing...")
+                            time.sleep(0.03)
+
+                    current_stage_progress[stage_id] = 1.0
+                    dur_s = float(detail) if (detail is not None and isinstance(detail, (int, float))) else (time.perf_counter() - stage_start_times.get(stage_id, time.perf_counter()))
+                    dur_m = dur_s / 60.0
+                    dur_txt = f"⏱️ **{dur_m:.2f} min** ({dur_s:.2f}s)"
+                    bar_label = f"100% COMPLETED • ⏱️ {dur_m:.2f} min ({dur_s:.2f}s)"
+                    bar_slot.progress(1.0, text=bar_label)
+                    header_slot.markdown(f"**{title}** — :green[COMPLETED] (`100%`) • {dur_txt}")
+                    details_slot.success(f"{clean_msg} • {dur_txt}")
+                    log_event(f"[{stage_id.upper()}] COMPLETED • {dur_txt}: {clean_msg}")
+
+                elif status == "failed":
+                    bar_slot.progress(min(max(progress, 0.0), 1.0), text=f"FAILED at {int(progress * 100)}%")
+                    header_slot.markdown(f"**{title}** — :red[FAILED]")
+                    details_slot.error(f"{clean_msg}")
+                    log_event(f"[{stage_id.upper()}] FAILED: {clean_msg}")
+
+        prev_overall = [0.0]
+
+        def overall_callback(progress: float, message: str) -> None:
+            target_p = min(max(progress, 0.0), 1.0)
+            old_p = prev_overall[0]
+            substeps = max(1, int(abs(target_p - old_p) * 15))
+            for s in range(1, substeps + 1):
+                cur_p = old_p + (target_p - old_p) * (s / substeps)
+                overall_elapsed = time.perf_counter() - pipeline_t0
+                overall_m = overall_elapsed / 60.0
+                time_str = f"{overall_m:.2f} min ({overall_elapsed:.2f}s)" if overall_elapsed >= 60 else f"{overall_elapsed:.2f}s"
+                pct = int(cur_p * 100)
+                overall_progress_bar.progress(cur_p, text=f"Overall Pipeline Progress: {pct}% • ⏱️ {time_str} • {message}")
+                overall_status_text.markdown(f"**Overall Progress:** `{pct}%` • ⏱️ **{time_str}** • {message}")
+                time.sleep(0.02)
+            prev_overall[0] = target_p
 
         try:
+            log_event(f"[PIPELINE] Initiating execution for {population} cohort register...")
             result = run_full_pipeline(
-                file_source=file_bytes or file_name,
+                file_source=file_bytes,
+                file_bytes=file_bytes,
                 file_name=file_name,
                 population=population,
                 period_mode=period_mode,
                 mask_identifiers=mask_ident,
+                stage_callback=stage_callback,
+                overall_callback=overall_callback,
                 force_rerun=force_run,
-                progress_callback=on_pipeline_progress,
             )
 
-            # Store result and advance state
+            # Store in session state
             st.session_state["pipeline_result"] = result
             st.session_state["stage_timings"] = result.stage_timings
             st.session_state["overall_progress"] = 100.0
-            advance_workflow_stage(WorkflowStage.PROCESSED)
-
-            # Final success log
-            final_time = time.strftime("%H:%M:%S")
-            activity_logs.append(f"[{final_time}] ✅ [PIPELINE SUCCESS] Processed {result.total_cohort:,} clients | Completed in {result.duration_seconds:.2f}s.")
-            console_placeholder.code("\n".join(activity_logs[-10:]), language="bash")
             st.session_state["activity_logs"] = activity_logs
 
-            # Ensure all UI bars display 100% on completion
-            overall_progress_bar.progress(1.0)
-            total_mins = result.duration_seconds / 60.0
-            overall_status_text.markdown(f"**Progress:** `100% COMPLETED` ✅ • Total Time: **{total_mins:.2f} min** ({result.duration_seconds:.2f}s)")
+            # Update ribbons immediately with exact timings
             for s_id, p in stage_placeholders.items():
                 dur_s = result.stage_timings.get(s_id, 0.0)
                 dur_m = dur_s / 60.0
-                p["bar"].progress(1.0)
+                final_txt = f"100% COMPLETED • ⏱️ {dur_m:.2f} min ({dur_s:.2f}s)"
+                p["bar"].progress(1.0, text=final_txt)
                 p["header"].markdown(f"**{p['title']}** — :green[COMPLETED] (`100%`) • ⏱️ **{dur_m:.2f} min** ({dur_s:.2f}s)")
+                p["details"].caption(f"✓ Execution completed in **{dur_m:.2f} minutes** ({dur_s:.2f} seconds)")
 
-            st.success(
-                f"✅ **Pipeline Completed Successfully!** Processed in **{total_mins:.2f} min** ({result.duration_seconds:.2f}s) "
-                f"{'(Retrieved from cache)' if result.cached else ''}.",
-                icon="✅",
-            )
+            total_mins = result.duration_seconds / 60.0
+            final_overall_txt = f"Overall Pipeline Progress: 100% COMPLETED ✅ • Total Time: {total_mins:.2f} min ({result.duration_seconds:.2f}s)"
+            overall_progress_bar.progress(1.0, text=final_overall_txt)
+            overall_status_text.markdown(f"**Progress:** `100% COMPLETED` ✅ • Total Time: **{total_mins:.2f} min** ({result.duration_seconds:.2f}s)")
 
-        except Exception as exc:
-            st.session_state["stage"] = "ERROR"
-            st.session_state["error_message"] = str(exc)
+            # Advance workflow stage
+            advance_workflow_stage(WorkflowStage.PROCESSED)
 
-            if isinstance(exc, ProcessingStageError):
-                st.error(exc.to_actionable_markdown(), icon="❌")
-                if exc.technical_details:
-                    with st.expander("🛠️ Technical Diagnostic Details (for Developers)", expanded=False):
-                        st.code(exc.technical_details, language="text")
-            else:
-                import traceback
+            log_event(f"[PIPELINE] Execution successful in {result.duration_seconds:.2f}s.")
+            st.toast("🎉 Pipeline Execution Complete!", icon="✅")
+            st.rerun()
 
+        except ProcessingStageError as pse:
+            log_event(f"[ERROR] Stage {pse.stage} failed: {pse.message}")
+            with stages_container:
                 st.error(
-                    f"### ❌ Processing Pipeline Interrupted\n\n"
-                    f"**Problem:** {exc}\n\n"
-                    f"**Likely Cause:** An unexpected data structure inconsistency occurred during execution.\n\n"
-                    f"**How to fix this:**\n"
-                    f"1. Check that the uploaded workbook conforms to the official template structure.\n"
-                    f"2. Ensure all column headers and data types match expected requirements.\n"
-                    f"3. Return to the Upload page to replace or re-upload the workbook.",
+                    f"**Processing Error in Stage {pse.stage}:** {pse.message}\n\n"
+                    f"**Suggested Resolution:** {pse.remediation or 'Please check workbook integrity and try again.'}",
+                    icon="❌",
+                )
+                if pse.technical_detail:
+                    with st.expander("🛠️ Technical Diagnostics", expanded=False):
+                        st.code(pse.technical_detail, language="text")
+
+            err_col1, err_col2 = st.columns(2)
+            with err_col1:
+                if st.button("⬅️ Return to Upload & Replace Workbook", type="primary", use_container_width=True):
+                    advance_workflow_stage(WorkflowStage.EMPTY)
+                    st.switch_page("ui/upload.py")
+            with err_col2:
+                if st.button("🔄 Retry Processing", use_container_width=True):
+                    st.rerun()
+            return
+
+        except Exception as e:
+            log_event(f"[FATAL] Unhandled execution exception: {e}")
+            with stages_container:
+                st.error(
+                    f"**Unexpected Processing Error:** {e}\n\nPlease verify that the file is not corrupted and matches the template structure.",
                     icon="❌",
                 )
                 with st.expander("🛠️ Technical Diagnostic Details (for Developers)", expanded=False):
@@ -494,7 +507,7 @@ def render_processing() -> None:
     # 7. Render Processing Summary & Quality Gate
     current_stage = st.session_state.get("workflow_stage", WorkflowStage.EMPTY)
     result = st.session_state.get("pipeline_result")
-    if result is not None and getattr(result, "input_file_hash", "") != file_hash:
+    if result is not None and file_hash and getattr(result, "input_file_hash", "") and getattr(result, "input_file_hash", "") != file_hash:
         result = None
 
     if result is not None and current_stage not in (WorkflowStage.EMPTY, WorkflowStage.UPLOADED, WorkflowStage.PROCESSING):
@@ -542,10 +555,13 @@ def render_processing() -> None:
 
             col_inf, col_btn = st.columns([2, 1])
             with col_inf:
-                st.info("ℹ️ Next Stage: Review clinical exceptions, missing demographics, and validation rules in Data Quality.")
+                st.info("Next Stage: Review clinical exceptions, missing demographics, and validation rules in Data Quality.")
             with col_btn:
                 if st.button("🛡️ Proceed to Data Quality Review ➡️", type="primary", use_container_width=True):
                     st.switch_page("ui/data_quality.py")
+
+    # Standard KRCS Footer
+    st.markdown(footer_html(), unsafe_allow_html=True)
 
 
 render_processing()

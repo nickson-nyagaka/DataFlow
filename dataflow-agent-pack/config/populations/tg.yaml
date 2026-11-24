@@ -1,22 +1,19 @@
-code: "TG"
-name: "Transgender"
-sheet_aliases_register:
-  - "Register"
-  - "TG"
-sheet_aliases_kplhiv:
-  - "KPLHIV"
-header_skiprows: 2
-
+code: TG
 defined_package:
-  require_nsp: false
-  require_hts: true
-  require_sti: true
-  require_tb: true
   require_condoms: true
   require_he_rrc: true
-
+  require_hts: true
+  require_nsp: false
+  require_sti: true
+  require_tb: true
+header_skiprows: 2
+name: Transgender
 reporting:
   include_nsp_block: false
-  sheet_name_q1: "TG_Summary_Q1"
-  sheet_name_sem: "TG_Summary_SEM"
-
+  sheet_name_q1: TG_Summary_Q1
+  sheet_name_sem: TG_Summary_SEM
+sheet_aliases_kplhiv:
+- KPLHIV
+sheet_aliases_register:
+- Register
+- TG

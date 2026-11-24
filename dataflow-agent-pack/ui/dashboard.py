@@ -3,8 +3,9 @@
 Primary Audience: Programme Managers, Directors, Regional Coordinators, Operational Leads.
 Primary Question: "What is happening in the programme, how are we performing, and where should management pay attention?"
 
-Strictly adheres to Master Brief §11 and Decisions D-040/D-041:
+Strictly adheres to Master Brief §11, Decisions D-040/D-041, and .agents/rule.md:
 - Zero analytical calculations, groupby, or formulas in ui/ (pure presentation).
+- Pure KRCS design system palette (Charcoal, Red, Rose, Green).
 - All metric cards trace directly to session pipeline result and runtime metadata.
 - Clear persona distinction: Executive summary and alerts without overloading raw tables.
 """
@@ -25,9 +26,28 @@ if sys.path and sys.path[0] != _ROOT:
 import plotly.graph_objects as go  # noqa: E402
 import streamlit as st  # noqa: E402
 
+from analytics.demographics import compute_kpi_demographic_summary  # noqa: E402
+from analytics.display_summary import compute_display_analytics  # noqa: E402
 from analytics.visualizations.charts import (  # noqa: E402
     create_lollipop_chart,
     create_regional_heatmap,
+)
+from reporting.summary_builder import build_export_summary  # noqa: E402
+from core.theme_tokens import (  # noqa: E402
+    CHARCOAL_300,
+    CHARCOAL_400,
+    CHARCOAL_600,
+    CHARCOAL_700,
+    CHARCOAL_800,
+    CHART_LOLLIPOP_MARKER,
+    CHART_LOLLIPOP_STEM,
+    CHART_SEQUENTIAL,
+    GREEN_600,
+    RED_600,
+    RED_700,
+    RED_800,
+    ROSE_400,
+    WHITE,
 )
 from core.workflow_manager import WorkflowStage  # noqa: E402
 from ui.session import (  # noqa: E402
@@ -36,155 +56,25 @@ from ui.session import (  # noqa: E402
     get_current_workflow_stage,
     render_access_guard,
 )
+from ui.theme import (  # noqa: E402
+    badge_html,
+    badges_html,
+    card_container,
+    escape_text,
+    footer_html,
+    hero_html,
+    inject_theme,
+    metric_card_accent_css,
+    pill_html,
+    section_container,
+)
+
+_section_container = section_container
+_card_container = card_container
+_esc = escape_text
 
 
-# =============================================================================
-# PRESENTATION DESIGN SYSTEM (display-only: colours, CSS, layout polish)
-# =============================================================================
-# Same visual language as the Analytics page: every block lives in a keyed
-# container (st-key-<name>) so the CSS only touches that block.
-_ACCENT_BLUE = "#3B82F6"
-_ACCENT_VIOLET = "#8B5CF6"
-_ACCENT_TEAL = "#14B8A6"
-_ACCENT_GREEN = "#22C55E"
-_ACCENT_AMBER = "#F59E0B"
-_ACCENT_RED = "#EF4444"
-
-_SECTION_ACCENTS: dict[str, list[str]] = {
-    # 3rd card (DQA) accent is overridden at runtime from the severity counts
-    "kpi_section": [_ACCENT_BLUE, _ACCENT_VIOLET, _ACCENT_AMBER, _ACCENT_TEAL],
-    "exec_section": ["#6366F1", _ACCENT_BLUE, "#06B6D4", _ACCENT_GREEN],
-}
-
-_CARD_CSS_TEMPLATE = """
-.st-key-__K__ [data-testid="stMetric"] {
-    background: rgba(128, 128, 128, 0.07);
-    border: 1px solid rgba(128, 128, 128, 0.22);
-    border-left: 6px solid #3B82F6;
-    border-radius: 14px;
-    padding: 16px 20px 14px 20px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.st-key-__K__ [data-testid="stMetric"]:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.14);
-}
-.st-key-__K__ [data-testid="stMetricLabel"] p {
-    font-size: 0.78rem;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    opacity: 0.75;
-}
-.st-key-__K__ [data-testid="stMetricValue"] {
-    font-size: 2.1rem;
-    font-weight: 700;
-    line-height: 1.15;
-}
-"""
-
-_SHARED_CSS = """
-/* ---- hero banner ---- */
-.dfx-hero {
-    display: flex; justify-content: space-between; align-items: center;
-    flex-wrap: wrap; gap: 16px;
-    padding: 20px 26px; margin: 4px 0 18px 0;
-    border-radius: 18px;
-    border: 1px solid rgba(128, 128, 128, 0.25);
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(139, 92, 246, 0.14));
-}
-.dfx-hero .title { font-size: 1.2rem; font-weight: 700; margin: 0 0 4px 0; }
-.dfx-hero .sub { font-size: 0.88rem; opacity: 0.78; }
-.dfx-hero .pills { display: flex; flex-wrap: wrap; gap: 8px; }
-
-/* ---- pills / badges ---- */
-.dfx-pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 6px 14px; border-radius: 999px;
-    font-size: 0.82rem; font-weight: 700;
-    border: 1px solid rgba(128, 128, 128, 0.35);
-    background: rgba(128, 128, 128, 0.10);
-}
-.dfx-pill.ok   { background: rgba(34, 197, 94, 0.15);  border-color: rgba(34, 197, 94, 0.55); }
-.dfx-pill.warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.55); }
-.dfx-pill.bad  { background: rgba(239, 68, 68, 0.15);  border-color: rgba(239, 68, 68, 0.55); }
-.dfx-pill.info { background: rgba(59, 130, 246, 0.14); border-color: rgba(59, 130, 246, 0.45); }
-.dfx-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px 0; }
-
-/* ---- SR podium ---- */
-.dfx-podium { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px 0; }
-.dfx-podium .item {
-    padding: 6px 12px; border-radius: 12px;
-    font-size: 0.84rem; font-weight: 600;
-    background: rgba(128, 128, 128, 0.08);
-    border: 1px solid rgba(128, 128, 128, 0.25);
-}
-
-/* ---- frames for charts, expanders and the next-step card ---- */
-.st-key-perf_section [data-testid="stPlotlyChart"],
-.st-key-health_section [data-testid="stPlotlyChart"] {
-    border: 1px solid rgba(128, 128, 128, 0.18);
-    border-radius: 14px;
-    padding: 6px;
-}
-.st-key-health_section [data-testid="stExpander"] {
-    border-radius: 12px;
-    border: 1px solid rgba(128, 128, 128, 0.22);
-}
-.st-key-next_section {
-    border: 1px solid rgba(59, 130, 246, 0.35);
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(139, 92, 246, 0.06));
-    border-radius: 16px;
-    padding: 14px 18px 8px 18px;
-}
-"""
-
-
-def _build_css(dqa_accent: str) -> str:
-    """Assemble the scoped stylesheet (the DQA card accent follows severity)."""
-    parts = ["<style>"]
-    for key, accents in _SECTION_ACCENTS.items():
-        parts.append(_CARD_CSS_TEMPLATE.replace("__K__", key))
-        for i, color in enumerate(accents, start=1):
-            if key == "kpi_section" and i == 3:
-                color = dqa_accent
-            parts.append(
-                f'.st-key-{key} [data-testid="stHorizontalBlock"] > div:nth-child({i}) '
-                f'[data-testid="stMetric"] {{ border-left-color: {color}; }}'
-            )
-    parts.append(_SHARED_CSS)
-    parts.append("</style>")
-    return "\n".join(parts)
-
-
-def _section_container(key: str):
-    """Keyed container so the CSS above only touches this block.
-
-    Streamlit < 1.39 does not support container keys; in that case we fall back
-    to a plain container (everything still renders, the styling just does not
-    apply).
-    """
-    try:
-        return st.container(key=key)
-    except TypeError:
-        return st.container()
-
-
-def _dqa_status(crit: int, major: int) -> tuple[str, str, str]:
-    """(css class, label, accent colour) for the DQA severity pill and card."""
-    if crit > 0:
-        return "bad", "Critical issues found", _ACCENT_RED
-    if major > 0:
-        return "warn", "Review recommended", _ACCENT_AMBER
-    return "ok", "Verified clean", _ACCENT_GREEN
-
-
-def _esc(value) -> str:
-    return html.escape(str(value))
-
-
-def _fmt_rate(value) -> str:
+def _fmt_rate(value: object) -> str:
     """Display a precomputed rate as 'NN.N%' (falls back to the raw value)."""
     try:
         return f"{float(value):.1f}%"
@@ -192,7 +82,7 @@ def _fmt_rate(value) -> str:
         return f"{value}%"
 
 
-def _meter_value(rate) -> float | None:
+def _meter_value(rate: object) -> float | None:
     """Precomputed % rate -> 0..1 for st.progress (None if not numeric)."""
     try:
         return min(max(float(rate) / 100.0, 0.0), 1.0)
@@ -200,41 +90,13 @@ def _meter_value(rate) -> float | None:
         return None
 
 
-def _hero_html(population, period_mode, file_name, ts, duration, crit, major, minor) -> str:
-    status_cls, status_label, _ = _dqa_status(crit, major)
-    return (
-        '<div class="dfx-hero">'
-        "<div>"
-        '<div class="title">Latest pipeline run</div>'
-        f'<div class="sub">👥 {_esc(population)} &nbsp;·&nbsp; 🗓️ {_esc(period_mode)} '
-        f"&nbsp;·&nbsp; 📄 {_esc(file_name)}</div>"
-        f'<div class="sub">🕒 {_esc(ts)}</div>'
-        "</div>"
-        '<div class="pills">'
-        f'<span class="dfx-pill {status_cls}">🛡️ {status_label}</span>'
-        f'<span class="dfx-pill info">⏱️ {duration:.2f}s</span>'
-        "</div>"
-        "</div>"
-    )
-
-
-def _dqa_pills_html(crit: int, major: int, minor: int) -> str:
-    return (
-        '<div class="dfx-pills">'
-        f'<span class="dfx-pill bad">🔴 {crit:,} Critical</span>'
-        f'<span class="dfx-pill warn">🟠 {major:,} Major</span>'
-        f'<span class="dfx-pill info">🔵 {minor:,} Minor</span>'
-        "</div>"
-    )
-
-
 def _podium_html(sr_perf: list) -> str:
-    """Top-3 Sub-Recipients exactly as ranked by the pipeline (no re-sorting)."""
-    medals = ["🥇", "🥈", "🥉"]
+    """Top-3 Sub-Recipients styled with KRCS podium accents."""
+    medals = [("gold", "🥇"), ("silver", "🥈"), ("bronze", "🥉")]
     items = []
-    for medal, s in zip(medals, sr_perf[:3]):
+    for (m_cls, icon), s in zip(medals, sr_perf[:3], strict=False):
         items.append(
-            f'<span class="item">{medal} {_esc(s.get("sr_name", ""))} — '
+            f'<span class="item {m_cls}">{icon} <b>{_esc(s.get("sr_name", ""))}</b> — '
             f'{_fmt_rate(s.get("testing_rate", 0.0))}</span>'
         )
     return f'<div class="dfx-podium">{"".join(items)}</div>' if items else ""
@@ -243,28 +105,29 @@ def _podium_html(sr_perf: list) -> str:
 def _polish_figure(fig: go.Figure, height: int = 440) -> go.Figure:
     """Layout-only polish applied on top of a chart built in analytics.visualizations."""
     fig.update_layout(
+        template="krcs",
         height=height,
         margin=dict(l=20, r=20, t=70, b=30),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=14),
-        hoverlabel=dict(font_size=13),
+        font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=13, color=CHARCOAL_800),
+        hoverlabel=dict(bgcolor=CHARCOAL_800, font=dict(color=WHITE, size=12), bordercolor=CHARCOAL_700),
         title_x=0.01,
     )
-    fig.update_xaxes(showgrid=False)
-    fig.update_yaxes(gridcolor="rgba(128,128,128,0.20)", zeroline=False)
+    fig.update_xaxes(showgrid=False, zeroline=False, showline=True, linecolor="rgba(100, 116, 139, 0.25)", linewidth=1)
+    fig.update_yaxes(showgrid=False, zeroline=False, showline=True, linecolor="rgba(100, 116, 139, 0.25)", linewidth=1)
     return fig
 
 
 def _style_heatmap_figure(fig: go.Figure, height: int) -> go.Figure:
-    """Tiled heatmap with an in-cell % label and a calm blue scale."""
+    """Tiled heatmap with an in-cell % label and refined sequential ramp."""
     fig.update_traces(
         selector=dict(type="heatmap"),
-        colorscale=[[0.0, "#EFF6FF"], [0.5, "#60A5FA"], [1.0, "#1E3A8A"]],
+        colorscale=CHART_SEQUENTIAL,
         xgap=4,
         ygap=4,
         texttemplate="%{z:.1f}%",
-        textfont=dict(size=14),
+        textfont=dict(size=13, color=CHARCOAL_800),
         colorbar=dict(title="%", thickness=14, len=0.9),
         hovertemplate="<b>%{y}</b><br>%{x}: %{z:.1f}%<extra></extra>",
     )
@@ -275,48 +138,32 @@ def _style_heatmap_figure(fig: go.Figure, height: int) -> go.Figure:
 
 
 def _style_lollipop_figure(fig: go.Figure, height: int) -> go.Figure:
-    """Bigger, outlined markers and softer stems (keeps any colour the chart already encodes)."""
+    """Outlined markers in Royal Blue and soft stems in Slate Blue."""
     for trace in fig.data:
         if getattr(trace, "type", "") != "scatter":
             continue
         mode = str(getattr(trace, "mode", "") or "")
         if "markers" in mode:
             trace.marker.size = 15
-            if trace.marker.color is None:
-                trace.marker.color = _ACCENT_BLUE
-            trace.marker.line = dict(width=2, color="white")
+            trace.marker.color = CHART_LOLLIPOP_MARKER
+            trace.marker.line = dict(width=2, color=WHITE)
         elif "lines" in mode:
-            trace.line.width = 3
-            if trace.line.color is None:
-                trace.line.color = "rgba(128,128,128,0.45)"
-    fig.update_xaxes(ticksuffix="%", rangemode="tozero")
+            trace.line.width = 2.5
+            trace.line.color = CHART_LOLLIPOP_STEM
+    fig.update_xaxes(ticksuffix="%", rangemode="tozero", showgrid=False)
+    fig.update_yaxes(showgrid=False)
     return _polish_figure(fig, height=height)
 
 
-def _timings_figure(timings: dict) -> go.Figure:
-    """Compact horizontal bar chart of the pipeline stage timings."""
-    stages = [str(k).title() for k in timings.keys()]
-    secs = list(timings.values())
-    fig = go.Figure(
-        go.Bar(
-            y=stages,
-            x=secs,
-            orientation="h",
-            marker=dict(color=_ACCENT_TEAL, line=dict(width=0)),
-            text=[f"{v:.3f}s" for v in secs],
-            textposition="outside",
-            cliponaxis=False,
-            hovertemplate="<b>%{y}</b><br>%{x:.3f}s<extra></extra>",
-        )
-    )
-    fig.update_layout(showlegend=False, bargap=0.35)
-    fig.update_yaxes(autorange="reversed")
-    fig = _polish_figure(fig, height=max(220, 46 * len(stages) + 70))
-    fig.update_layout(margin=dict(l=10, r=50, t=10, b=10))
-    return fig
-
-
 def render_dashboard() -> None:
+    # Scoped card accents
+    kpi_accents = metric_card_accent_css(
+        "kpi_section",
+        [RED_600, CHARCOAL_600, ROSE_400, CHARCOAL_400],
+    )
+    exec_accents = metric_card_accent_css("exec_section", [RED_600, CHARCOAL_600, GREEN_600, ROSE_400])
+    inject_theme(extra_css=f"{kpi_accents}\n{exec_accents}")
+
     st.title("📊 Cohort Performance Dashboard")
     st.caption("Executive Performance Cockpit — High-level programme indicators and regional performance.")
 
@@ -343,20 +190,106 @@ def render_dashboard() -> None:
     major_count = res.major_dqa_count
     minor_count = res.minor_dqa_count
     population = res.population
-    period_mode = res.period_mode
     file_name = res.input_file_name
-    file_hash = res.input_file_hash
     ts = res.timestamp
-    timings = res.stage_timings
-    disp = res.display_analytics or {}
+    cleaned_reg = res.cleaned_register
+    cleaned_kp = res.cleaned_kplhiv
 
-    # One stylesheet for the whole page (scoped per block via container keys)
-    _, _, dqa_accent = _dqa_status(crit_count, major_count)
-    st.markdown(_build_css(dqa_accent), unsafe_allow_html=True)
+    # Resolve active reporting period from session state (defaults to SEM)
+    p_current = st.session_state.get("period_mode", res.period_mode or "SEM").upper()
+    if p_current not in ["SEM", "Q1", "Q2"]:
+        p_current = "SEM"
+    p_idx = ["SEM", "Q1", "Q2"].index(p_current)
 
-    # Run-context hero banner (population, period, file, DQA status, duration)
+    # Invalidate stale summary if previous run had legacy un-deduplicated indicators
+    if (
+        res.summary_df is not None
+        and "PREP_SEM" in res.summary_df.columns
+        and cleaned_reg is not None
+        and "prep_sem" in cleaned_reg.columns
+        and res.summary_df["PREP_SEM"].sum() > cleaned_reg["prep_sem"].sum()
+    ):
+        res.summary_df = None
+
+    # Reporting Period Filter Bar
+    with _card_container("dashboard_filter_bar"):
+        f_pcol, f_infocol = st.columns([1.5, 3.5])
+        with f_pcol:
+            selected_period = st.selectbox(
+                "Reporting Period",
+                options=["SEM", "Q1", "Q2"],
+                index=p_idx,
+                format_func=lambda x: {
+                    "SEM": "SEM (6 Months)",
+                    "Q1": "Q1 (Months 1–3)",
+                    "Q2": "Q2 (Months 4–6)",
+                }.get(x, x),
+                help="Select reporting period: SEM (All 6 months), Q1 (Months 1–3), or Q2 (Months 4–6).",
+                key="sel_dashboard_period",
+            )
+            st.session_state["period_mode"] = selected_period
+            period_mode = selected_period
+        with f_infocol:
+            st.caption("⚡ **Dynamic Period Engine Active**: Executive metrics, coverage meters, and regional performance matrices automatically recalculate for the selected reporting timeframe.")
+
+    # Resolve period-specific standardized summary table and KPI table with session caching
+    summary_cache_key = f"_summary_{population}_{selected_period}"
+    if summary_cache_key in st.session_state:
+        period_summary_df = st.session_state[summary_cache_key]
+    else:
+        if selected_period == (res.period_mode or "SEM").upper() and res.summary_df is not None:
+            period_summary_df = res.summary_df
+        else:
+            period_summary_df = build_export_summary(
+                cleaned_register=cleaned_reg,
+                cleaned_kplhiv=cleaned_kp,
+                population=population,
+                period_mode=selected_period,
+            )
+        st.session_state[summary_cache_key] = period_summary_df
+
+    kpi_cache_key = f"_kpi_{population}_{selected_period}"
+    if kpi_cache_key in st.session_state:
+        period_kpi_df = st.session_state[kpi_cache_key]
+    else:
+        period_kpi_df = compute_kpi_demographic_summary(
+            cleaned_reg,
+            population=population,
+            period_mode=selected_period,
+        )
+        st.session_state[kpi_cache_key] = period_kpi_df
+
+    # Dynamically compute display analytics for the selected period
+    disp = compute_display_analytics(
+        summary_df=period_summary_df,
+        reg_analyzed=cleaned_reg,
+        kp_analyzed=cleaned_kp,
+        population=population,
+        period_mode=selected_period,
+        total_cohort=total_cohort,
+        active_kplhiv=active_kplhiv,
+        kpi_summary_df=period_kpi_df,
+        dqa_results=res.dqa_results,
+    )
+
+    # Run-context hero banner
+    status_label = "Verified Clean" if crit_count == 0 else f"{crit_count} Critical Issues"
+    status_variant = "green" if crit_count == 0 else "red"
+    hero_badges = [
+        (f"🛡️ {status_label}", status_variant),
+        (f"👥 Typology: {population}", "charcoal"),
+        (f"🗓️ Period: {selected_period}", "charcoal"),
+        (f"⏱️ {duration:.2f}s", "charcoal"),
+    ]
+
     st.markdown(
-        _hero_html(population, period_mode, file_name, ts, duration, crit_count, major_count, minor_count),
+        hero_html(
+            title="Cohort Performance Dashboard",
+            subtitle=f"Workbook: {file_name} — High-level programme indicators, coverage metrics, and regional rankings.",
+            badges=hero_badges,
+            eyebrow="EXECUTIVE PERFORMANCE COCKPIT",
+            compact=True,
+        ),
         unsafe_allow_html=True,
     )
 
@@ -436,14 +369,14 @@ def render_dashboard() -> None:
                 help="KPLHIV clients with documented viral load suppression (<1,000 cp/ml).",
             )
 
-            # Coverage meters: the pipeline's precomputed rates drawn as progress bars
+            # Coverage meters: precomputed rates drawn as progress bars
             meters = [
                 ("Defined package coverage", dp_rate),
                 ("HTS testing coverage", tested_rate),
                 ("Viral load suppression", supp_rate),
             ]
             meter_cols = st.columns(3)
-            for col, (label, rate) in zip(meter_cols, meters):
+            for col, (label, rate) in zip(meter_cols, meters, strict=False):
                 frac = _meter_value(rate)
                 if frac is not None:
                     col.progress(frac, text=f"{label} — {_fmt_rate(rate)}")
@@ -461,7 +394,6 @@ def render_dashboard() -> None:
             st.subheader("2. Regional & Sub-Recipient Performance")
             st.caption("Geographic comparison of testing coverage, prevention package, and PrEP uptake.")
 
-            # Shared chart height so the two charts sit level with each other
             perf_rows = max(len(reg_perf), min(len(sr_perf), 10))
             perf_height = max(380, 44 * perf_rows + 150)
 
@@ -496,7 +428,7 @@ def render_dashboard() -> None:
             with sr_col:
                 st.markdown("##### 🏆 Sub-Recipient Testing Coverage Ranking")
                 if sr_perf:
-                    sr_names = [s["sr_name"] for s in sr_perf[:10]]  # Top 10 SRs
+                    sr_names = [s["sr_name"] for s in sr_perf[:10]]
                     sr_rates = [s.get("testing_rate", 0.0) for s in sr_perf[:10]]
                     st.markdown(_podium_html(sr_perf), unsafe_allow_html=True)
                     fig_lol = create_lollipop_chart(
@@ -527,11 +459,14 @@ def render_dashboard() -> None:
 
         col_inf, col_btn = st.columns([2, 1])
         with col_inf:
-            st.info("ℹ️ Navigate to Analytics to inspect facility-level indicator tables and cascade funnels.")
+            st.info("Navigate to Analytics to inspect facility-level indicator tables and cascade funnels.")
         with col_btn:
             if st.button("📈 Proceed to Analytics ➡️", type="primary", use_container_width=True):
                 advance_workflow_stage(WorkflowStage.DASHBOARD_VIEWED)
                 st.switch_page("ui/analytics.py")
+
+    # Standard KRCS Footer
+    st.markdown(footer_html(), unsafe_allow_html=True)
 
 
 render_dashboard()

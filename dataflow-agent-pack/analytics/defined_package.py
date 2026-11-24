@@ -41,13 +41,17 @@ def compute_defined_package_indicators(
     general_nsp_q1 = (nsp_q1 == 1) if require_nsp else True
     plhiv_nsp_q1 = (nsp_q1 == 1) if require_nsp else True
 
+    # Screening indicators across all 3 months of Q1
+    sti_q1_active = res["sti_screened_q1"] == 1
+    tb_q1_active = res["tb_screened_q1"] == 1
+
     # PLHIV service pathway Q1
     res["plhivservice_q1"] = np.where(
         (res["plhiv"] == 1)
-        & (res["sti_screened_q1"] == 1)
+        & sti_q1_active
         & (res["condoms_q1"] == 1)
         & (res["he_rrc_q1"] == 1)
-        & (res["tb_screened_q1"] == 1)
+        & tb_q1_active
         & plhiv_nsp_q1,
         1,
         0,
@@ -56,8 +60,8 @@ def compute_defined_package_indicators(
     # General pathway Q1
     general_pathway_q1 = (
         (res["hts_q1"] == 1)
-        & (res["sti_screened_q1"] == 1)
-        & (res["tb_screened_q1"] == 1)
+        & sti_q1_active
+        & tb_q1_active
         & (res["condoms_q1"] == 1)
         & (res["he_rrc_q1"] == 1)
         & general_nsp_q1

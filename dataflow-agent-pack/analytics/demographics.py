@@ -137,7 +137,7 @@ def compute_kpi_demographic_summary(
         )
 
     kvp["sex_group"] = sex_clean
-    kvp["age_sex_group"] = kvp["age_group"] + "_" + kvp["sex_group"]
+    kvp["age_sex_group"] = kvp["age_group"].astype(str) + "_" + kvp["sex_group"].astype(str)
 
     # Determine indicators based on period_mode
     mode_upper = period_mode.upper()

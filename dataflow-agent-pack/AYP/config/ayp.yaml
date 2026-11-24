@@ -1,0 +1,66 @@
+# AYP (Adolescents and Young People / AGYW) Module Configuration
+module_code: "AYP"
+module_name: "Adolescents & Young People"
+target_population: "AYP"
+default_period_mode: "SEM"
+
+trackers:
+  integrated_tracker:
+    sheet_name: "Int_Tracker"
+    header_row: 3
+    skiprows: 2
+    required_columns:
+      - "region"
+      - "county"
+      - "sr_name"
+      - "age"
+      - "sex"
+      - "date_of_enrolment"
+      - "hiv_status_at_enrolment"
+      - "pe_name"
+      - "prep_status"
+      - "tested_for_hiv"
+      - "hiv_results"
+      - "art_initiated"
+      - "provided_with_peer_education"
+      - "provided_other_srh_information"
+      - "counseling_on_safe_behaviour"
+      - "sti_screening"
+      - "tb_screened"
+      - "risk_assesment"
+      - "number_of_condoms_issued"
+  ayplhiv_tracker:
+    sheet_name: "AYPLHIV"
+    header_row: 2
+    skiprows: 1
+    is_optional: true
+    required_columns:
+      - "region"
+      - "county"
+      - "sr_name"
+      - "ccc_number"
+      - "age"
+      - "sex"
+
+age_disaggregations:
+  brackets:
+    - label: "Below 15"
+      min_age: 0
+      max_age: 14
+    - label: "15-19"
+      min_age: 15
+      max_age: 19
+    - label: "20-24"
+      min_age: 20
+      max_age: 24
+    - label: "25+"
+      min_age: 25
+      max_age: 120
+
+reporting:
+  flat_summary:
+    sheet_name: "Sheet1"
+    output_filename: "AYP Summary.xlsx"
+  agyw_pivot:
+    sheet_name: "Summary"
+    output_filename: "AGYW Summary.xlsx"
