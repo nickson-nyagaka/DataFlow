@@ -26,16 +26,7 @@ if not exist "%PROJECT_DIR%app.py" (
     exit /b 1
 )
 
-:: 2. Verify Python virtual environment
-set "VENV_PYTHON=%PROJECT_DIR%.venv\Scripts\python.exe"
-if not exist "%VENV_PYTHON%" (
-    echo [ERROR] Virtual environment Python not found at:
-    echo   "%VENV_PYTHON%"
-    echo Please set up the Python virtual environment in .venv before launching DataFlow.
-    exit /b 1
-)
-
-:: 3. Execute via PowerShell launcher (Preferred: includes process control, subsecond polling, and auto browser launch)
+:: 2. Execute via PowerShell launcher (Preferred: auto-bootstraps .venv, installs dependencies, and launches browser)
 where powershell.exe >nul 2>&1
 if %ERRORLEVEL% EQU 0 (
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%run_dataflow.ps1" %*
@@ -45,6 +36,15 @@ if %ERRORLEVEL% EQU 0 (
         echo [ERROR] Application exited with code !EXIT_CODE!.
     )
     exit /b !EXIT_CODE!
+)
+
+:: 3. Fallback: Verify Python virtual environment for pure batch execution
+set "VENV_PYTHON=%PROJECT_DIR%.venv\Scripts\python.exe"
+if not exist "%VENV_PYTHON%" (
+    echo [ERROR] Virtual environment Python not found at:
+    echo   "%VENV_PYTHON%"
+    echo Please set up the Python virtual environment in .venv before launching DataFlow.
+    exit /b 1
 )
 
 :: 4. Fallback Execution in Pure Batch (if powershell.exe is unavailable)

@@ -1,0 +1,40 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Testing & linting caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.hypothesis/
+
+# Windows shortcuts & OS files
+*.lnk
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Runtime data & processing directories (STRICT: Never commit)
+runtime/
+dataflow-agent-pack/runtime/
+
+# Reference real datasets (STRICT: Never commit)
+reference/
+dataflow-agent-pack/reference/
+private_data/
+*.original.ipynb
+
+# General spreadsheets (STRICT: Never commit)
+*.xlsx
+*.xlsb
+*.xls
+*.csv
+
+# Exception ONLY for synthetic unit/integration test fixtures
+!dataflow-agent-pack/tests/synthetic/fixtures/**/*
+!tests/synthetic/fixtures/**/*

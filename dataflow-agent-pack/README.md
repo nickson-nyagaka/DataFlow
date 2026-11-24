@@ -1,196 +1,264 @@
-# DATAFLOW — Automated HIV Key Population Cohort Data Management & Reporting System
+# DATAFLOW — Automated HIV Cohort Data Management & Reporting System
+### Kenya Red Cross Society (KRCS) &bull; Global Fund HIV/TB Project
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![License: Proprietary](https://img.shields.io/badge/license-Proprietary-red.svg)]()
-[![Code Style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/downloads/)
+[![Environment: 100% Localhost](https://img.shields.io/badge/environment-100%25%20Localhost%20%2F%20Air--Gapped-success.svg)]()
 [![Privacy: Kenya DPA 2019](https://img.shields.io/badge/privacy-Kenya%20DPA%202019%20Compliant-green.svg)]()
+[![Framework: Streamlit 1.67](https://img.shields.io/badge/framework-Streamlit%201.67-FF4B4B.svg)](https://streamlit.io/)
+[![UI: KRCS Design System](https://img.shields.io/badge/branding-Kenya%20Red%20Cross%20Society-E01A22.svg)]()
 
-**DATAFLOW** is an automated, privacy-preserving desktop application and high-throughput analytical pipeline designed for Principal Recipient (PR) M&E teams managing national HIV Key Population programs in Kenya.
+---
 
-DATAFLOW ingests raw, messy cohort workbooks (covering **FSW**, **MSM**, **PWID**, **TG**, and **VP** populations), performs strict schema and data quality assurance (DQA) validation, executes 88 standardized indicator calculations across PrEP, HTS, ART, TB, STI, Condoms, and Defined Package cascades, and exports pixel-perfect, formula-verified Excel reporting workbooks and modular ZIP packages.
+## Overview
+
+**DATAFLOW** is an automated, privacy-preserving, high-throughput data processing and reporting platform built for the **Kenya Red Cross Society (KRCS)** Principal Recipient (PR) Monitoring & Evaluation (M&E) teams. 
+
+Designed specifically for field and national reporting under the Global Fund HIV/TB grant, DATAFLOW ingests raw, messy cohort workbooks, executes automated schema mapping and Data Quality Assurance (DQA) validations, computes 48+ standardized national indicators across dynamic reporting cycles (Quarter 1, Quarter 2, and Semester), and exports pixel-perfect, formula-verified Excel report packages matching national reporting templates.
+
+> **Strict 100% Localhost Execution:** DATAFLOW operates **entirely offline** on your local machine. It connects to **no external cloud servers, databases, or analytics services**. All patient data, national identifiers, and clinical records are processed strictly in-memory on your computer in full compliance with the **Kenya Data Protection Act (2019)**.
 
 ---
 
 ## Key Capabilities
 
-- **Multi-Module Platform Architecture:** Dual-module gateway supporting Key Populations (KP: FSW, MSM, PWID, TG, VP) and Adolescents & Young People (AYP/AGYW) with dedicated ingestion, DQA, cascades, and exports.
-- **Dynamic Reporting Period Engine:** Upload complete 6-month registers without premature slicing; filter dynamically by Quarter 1 (Q1), Quarter 2 (Q2), or Semester (SEM) across Analytics and Excel Export Reports.
-- **Multi-Population & Multi-Period Coverage:** Full support for Female Sex Workers (FSW), Men who have Sex with Men (MSM), People Who Inject Drugs (PWID), Transgender (TG), and Vulnerable Populations (VP) across Semester (SEM), Quarter 1 (Q1), and Quarter 2 (Q2) reporting intervals.
-- **Robust Ingestion Engine:** Resolves header skiprows automatically, maps messy or renamed column aliases, preserves leading zeros in national identifiers (UICs, CCC numbers, NUPIs), and gracefully rejects corrupt archives or invalid schemas without leaking sensitive client data.
-- **Automated DQA & Exception Reporting:** Validates 12 clinical and structural rules (e.g., negative-on-ART, positive-without-ART, PrEP in known positives, TB/STI diagnosis without screening, duplicate UIC encounters). Generates dedicated DQA exception workbooks with suggested remediation steps.
-- **Supervisory Override System:** Enables authorized M&E supervisors to grant cryptographically audited, time-stamped exemptions for known field anomalies using an HMAC-SHA256 supervisor token.
-- **Pixel-Perfect Excel Generation:** Produces multi-tab workbooks identical to national reporting templates, complete with palette styling, dynamic Excel `=SUM()` formulas, disaggregated Age × Sex pivot tables, Run Metadata audit trails, and optional client identifier masking (`MASK-XXXX`).
-- **Privacy & Kenya DPA 2019 Compliance:** Strict 100% local offline execution. Intercepts and blocks all outbound network sockets. Zero PII or patient UICs in logs, tracebacks, or diagnostic bundles. Telemetry and cloud analytics are permanently disabled.
+- **Dual-Module Architecture:** Unified platform gateway supporting both **Key Populations (KP)** (FSW, MSM, PWID, TG, VP) and **Adolescents & Young People (AYP / AGYW)** (Integrated Tracker & AYPLHIV).
+- **100% Offline & Air-Gapped:** Binds strictly to loopback (`127.0.0.1:8501`). Telemetry, usage tracking, and outbound network sockets are blocked.
+- **Dynamic Period Switching:** Upload complete 6-month registers without splitting files; dynamically filter analytics and export reports by **Quarter 1 (Q1)**, **Quarter 2 (Q2)**, or full **Semester (SEM)**.
+- **Strict Deduplication & Cohort Integrity:** Accurately calculates unique client achievements across periods (e.g. clients who received services across multiple quarters are deduplicated at the semester level).
+- **Clinical Cascade Derivation:**
+  - **Defined Package:** Full evaluation of clinical screening (STI, TB), commodities (condoms, lubricants, needles/syringes), and HTS/PLHIV qualification.
+  - **PrEP Continuum:** PrEP Screening $\rightarrow$ Eligibility $\rightarrow$ New Initiations $\rightarrow$ Re-initiations $\rightarrow$ Continuations (1, 3, 6-month).
+  - **HTS & ART:** Testing cascades, positivity yields, and ART linkage pathways.
+  - **Harm Reduction (PWID):** Syringe/needle distribution (NSP) and client deduplication.
+  - **Viral Load:** Viral suppression, Low-Level Viremia (LLV), and suppressed rates.
+- **Automated DQA & Exception Reports:** Instant checks for 12 critical and major data quality anomalies (e.g., negative clients on ART, positive clients without ART, PrEP prescribed to positive clients, missing identifiers). Generates downloadable DQA exception registers.
+- **Cryptographic Supervisory Overrides:** Allows authorized M&E supervisors to grant HMAC-SHA256 authenticated, time-stamped exemptions for documented field anomalies without modifying raw data.
+- **Pixel-Perfect Reporting Packages:** Exports official PR-standard multi-tab Excel workbooks (`.xlsx`) and consolidated ZIP archives with embedded Excel formulas, age $\times$ sex disaggregations, and optional salted client masking (`MASK-XXXX`).
+- **Kenya Red Cross Branding:** Built-in KRCS design system with sharp, resolution-independent vector branding that automatically adapts to both Light and Dark modes.
 
 ---
 
-## System Requirements
+## Quickstart for New Users (Cloning the Repository)
 
-- **Operating System:** Windows 10, Windows 11, or Windows Server (x64)
-- **Python:** Python 3.11, 3.12, 3.13, or 3.14 (64-bit recommended)
-- **Memory (RAM):**
-  - Minimum: 4 GB RAM (cohorts up to 40,000 clients)
-  - Recommended: 8 GB – 16 GB RAM (cohorts 80,000 – 160,000+ clients)
-- **Disk Space:** 500 MB free space for virtual environment and temporary reporting artifacts.
-- **Display:** 1280 × 720 minimum screen resolution (optimized for desktop and laptop displays).
+### 1. Prerequisites
+
+Before running DATAFLOW, ensure your computer has:
+- **Operating System:** Windows 10, Windows 11, or Windows Server (macOS and Linux also supported).
+- **Python:** Python **3.11**, **3.12**, **3.13**, or **3.14** (64-bit recommended).
+  - *Important during Python installation:* Make sure to check the box **"Add python.exe to PATH"**.
+- **Git:** Installed on your computer ([Download Git](https://git-scm.com/)).
 
 ---
 
-## One-Click Quickstart on Windows
+### 2. Clone the Repository
 
-DATAFLOW provides automated dual launchers designed to eliminate command-line friction for non-technical field users:
+Open your terminal (PowerShell, Command Prompt, or Git Bash) and run:
 
-### Option A: Companion Batch Launcher (Easiest)
-Double-click `run_dataflow.bat` in the project root folder.
-> **Note on Windows Execution Policy:** Windows PowerShell execution policies frequently block unsigned `.ps1` scripts by default (`Restricted`). The `run_dataflow.bat` wrapper automatically bypasses this restriction safely for the local session (`-ExecutionPolicy Bypass -NoProfile`) and invokes `run_dataflow.ps1`.
-
-### Option B: Direct PowerShell Launcher
-Open PowerShell in the project directory and run:
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\run_dataflow.ps1
+```bash
+git clone https://github.com/nickson-nyagaka/DataFlow.git
+cd DataFlow
 ```
 
-### What the Launcher Does Automatically:
-1. **Checks Python Installation:** Verifies Python 3.11+ is installed on the system PATH.
-2. **Initializes Virtual Environment:** Creates a clean `.venv` virtual environment if not already present.
-3. **Installs / Updates Dependencies:** Upgrades `pip` and installs pinned production requirements from `requirements.txt`.
-4. **Prepares Runtime Directories:** Creates required local runtime paths (`runtime/temporary`, `runtime/exports`, `runtime/audit/diagnostics`, `runtime/audit/overrides`).
-5. **Launches Application & Browser:** Starts Streamlit bound strictly to `127.0.0.1:8501` with telemetry disabled and automatically opens your default web browser to the DATAFLOW dashboard.
+---
+
+### 3. One-Click Launch (Windows — Recommended)
+
+In the cloned `DataFlow` root directory, simply double-click one of the companion batch launchers:
+
+| Launcher File | What It Launches | Best For |
+|---|---|---|
+| **`run_launcher.bat`** *(Recommended)* | **DATAFLOW Multi-Module Gateway** | Allows choosing between **Key Populations (KP)** and **Adolescents & Young People (AYP)**. |
+| **`run_dataflow.bat`** | **Key Populations (KP) Module** | Boots directly into the Key Populations data pipeline and analytics dashboard. |
+
+#### What Happens Automatically on First Launch:
+1. **Verifies Python:** Checks that Python 3.11+ is installed on your system PATH.
+2. **Creates Virtual Environment:** Automatically creates an isolated `.venv` inside `dataflow-agent-pack/`.
+3. **Installs Dependencies:** Upgrades `pip` and installs all pinned packages from `requirements.txt`.
+4. **Port Availability Check:** Confirms port `8501` is free (or provides an interactive prompt to resolve conflicts).
+5. **Launches App & Opens Browser:** Starts Streamlit bound strictly to `127.0.0.1:8501` and opens your default browser automatically.
 
 ---
 
-## Manual Installation & CLI Usage
+### 4. Manual CLI Launch (Windows / macOS / Linux)
 
-If you prefer setting up the environment manually:
+If you prefer to set up and launch manually via the terminal:
 
-```powershell
-# 1. Clone or navigate to the repository
-cd d:\DataFlow\dataflow-agent-pack
+```bash
+# 1. Navigate to the core agent pack folder
+cd dataflow-agent-pack
 
-# 2. Create and activate a Python virtual environment
+# 2. Create Python virtual environment
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
 
-# 3. Install production dependencies
+# 3. Activate the virtual environment
+# On Windows (PowerShell):
+.\.venv\Scripts\Activate.ps1
+# On Windows (Command Prompt):
+.\.venv\Scripts\activate.bat
+# On macOS / Linux:
+source .venv/bin/activate
+
+# 4. Install production dependencies
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# 4. (Optional) Install development and testing tools
-pip install -r requirements-dev.txt
-
-# 5. Launch the Streamlit interface
-streamlit run app.py --server.address=127.0.0.1 --server.port=8501 --browser.gatherUsageStats=false
+# 5. Launch the Streamlit Gateway
+streamlit run launcher.py --server.address=127.0.0.1 --server.port=8501 --browser.gatherUsageStats=false
 ```
+
+Once running, access the application in your browser at:
+👉 **`http://127.0.0.1:8501`**
 
 ---
 
 ## Application Workflow
 
-1. **Upload Data:** Upload raw consolidated Key Population workbook (`.xlsx`, `.xlsm`, `.xlsb`, or `.csv`). Select target population (FSW, MSM, PWID, TG, VP) and reporting period mode (SEM, Q1, Q2).
-2. **Processing:** Pipeline executes Ingestion $\rightarrow$ Cleaning $\rightarrow$ DQA Validation $\rightarrow$ Analytics $\rightarrow$ Export generation with live stage timers and memory tracking.
-3. **Data Quality Assurance:** Review validation results grouped by severity (Critical, Major, Minor). Critical defects halt reporting unless supervisory override is applied.
-4. **Analytics & Cascades:** Inspect pre-computed interactive cascades: HTS Testing Cascade, PrEP Continuum, and Retention/Defined Package breakdowns.
-5. **Export Reports:** Download individual modular workbooks or the complete consolidated ZIP package:
+```mermaid
+flowchart LR
+    A["Raw Register (.xlsx / .xlsb / .csv)"] --> B["1. Upload & Schema Detection"]
+    B --> C["2. Ingestion & Demographic Cleaning"]
+    C --> D["3. DQA Validation & Rule Engines"]
+    D --> E["4. Indicator Analytics & Period Slicing (Q1, Q2, SEM)"]
+    E --> F["5. Interactive Cascades (PrEP, HTS, Defined Pkg)"]
+    F --> G["6. Pixel-Perfect Excel & ZIP Export Package"]
+```
+
+1. **Gateway Module Selection:** Choose between **Key Populations** or **AYP / AGYW**.
+2. **Upload Data:** Upload the raw consolidated monthly/quarterly register (`.xlsx`, `.xlsb`, `.xlsm`, or `.csv`). Select the target population and initial reporting period mode.
+3. **Processing:** The automated pipeline executes ingestion, demographic normalization, DQA checks, indicator derivation, and reporting cache generation.
+4. **Data Quality Assurance (DQA):** Inspect validation findings. View critical errors, major anomalies, and minor warnings. Download the DQA exceptions workbook.
+5. **Analytics & Dashboards:** Filter data dynamically by Q1, Q2, or SEM. Analyze performance metrics across counties, implementing partners, and peer educators.
+6. **Export Reports:** Download individual workbooks or the complete consolidated ZIP package:
    - `01_Summary_<POP>_<PERIOD>.xlsx`
-   - `02_Cleaned_Data_<POP>.xlsx` (optional `MASK-XXXX` identifier masking)
+   - `02_Cleaned_Data_<POP>.xlsx` (with optional `MASK-XXXX` identifier masking)
    - `03_DQA_Exceptions_<POP>.xlsx`
    - `04_Age_Sex_Disaggregation_<POP>.xlsx`
    - `DATAFLOW_Master_<POP>_<PERIOD>.xlsx`
    - `DATAFLOW_Package_<POP>_<PERIOD>.zip`
-6. **Support & Diagnostics:** In the About tab, click "Generate Diagnostic Support Bundle" to produce a sanitized, zero-PII ZIP archive for technical troubleshooting.
+7. **Diagnostics:** Generate sanitized, zero-PII diagnostic bundles from the About page for technical troubleshooting.
 
 ---
 
-## Architecture & Project Structure
+## Repository Structure
 
 ```
-dataflow-agent-pack/
+DataFlow/                                 <-- Project Root (Git Repository)
+├── README.md                             <-- User & Deployment Guide (This File)
+├── run_launcher.bat                      <-- 1-Click Windows Gateway Launcher (KP + AYP)
+├── run_dataflow.bat                      <-- 1-Click Windows Direct KP Launcher
 │
-├── app.py                      # Main Streamlit application entry point
-├── run_dataflow.bat            # Windows batch launcher (ExecutionPolicy bypass)
-├── run_dataflow.ps1            # Windows PowerShell automation launcher
-├── requirements.txt            # Pinned production dependencies
-├── requirements-dev.txt        # Development, testing, and linting dependencies
-│
-├── core/                       # Ingestion, cleaning, DQA, runner, overrides, diagnostics
-│   ├── ingestion.py            # Multi-format Excel ingestion and skiprows detection
-│   ├── cleaning.py             # Demographic trimming, upper-casing, date coercions
-│   ├── validation.py           # 12 DQA rule engines and severity checks
-│   ├── runner.py               # Pipeline orchestrator and SHA-256 caching
-│   ├── override.py             # Supervisor HMAC token and DQA exemption manager
-│   ├── diagnostics.py          # Zero-PII diagnostic bundle exporter
-│   └── compat.py               # Legacy notebook compatibility switches
-│
-├── analytics/                  # Vectorised indicator calculation engines
-│   ├── engine.py               # Cascade orchestrator
-│   ├── prep.py / hts.py / art.py / sti.py / tb.py / condoms.py / nsp.py
-│   ├── defined_package.py      # Defined Package 1 & 2 pathways
-│   └── viral_load.py           # Standardized suppression and LDL categorization
-│
-├── reporting/                  # Pixel-perfect openpyxl reporting exporters
-│   ├── template_manager.py     # YAML-driven visual styles, palettes, fonts
-│   ├── excel_exporter.py       # Summary and Age x Sex disaggregation sheets
-│   ├── cleaned_data_exporter.py# Streaming write-only cleaned data sheets
-│   ├── dqa_exporter.py         # Formatted DQA exceptions sheets
-│   └── package_builder.py      # Master workbook and ZIP package assembler
-│
-├── ui/                         # Streamlit UI presentation pages (zero indicator formulas)
-│   ├── dashboard.py / upload.py / processing.py / dqa.py
-│   ├── analytics_page.py / export_page.py / config_page.py / about.py
-│
-├── config/                     # Declarative YAML configurations
-│   ├── populations/            # fsw.yaml, msm.yaml, pwid.yaml, tg.yaml, vp.yaml
-│   ├── reporting/              # excel_templates.yaml (palettes, fonts, layout specs)
-│   └── periods.yaml            # Column-to-period encounter mappings
-│
-├── tests/                      # Comprehensive automated test suite
-│   ├── unit/                   # 180+ unit tests across all modules
-│   ├── integration/            # Network isolation, 15-population matrix, error handling
-│   └── synthetic/              # Seeded deterministic cohort data generator
-│
-└── docs/                       # Technical reports, user guide, and specifications
-    ├── USER_GUIDE.md           # End-user handbook and provisional indicators appendix
-    ├── TROUBLESHOOTING.md      # Field troubleshooting manual
-    ├── DECISION_LOG.md         # Formal log of 49 architectural decisions
-    └── benchmarks/             # Progressive stress performance report
+└── dataflow-agent-pack/                  <-- Application Package
+    ├── launcher.py                       <-- Streamlit Multi-Module Gateway entry point
+    ├── app.py                            <-- Streamlit KP standalone entry point
+    ├── run_launcher.bat / .ps1           <-- Gateway bootstrap automation scripts
+    ├── run_dataflow.bat / .ps1           <-- KP bootstrap automation scripts
+    ├── requirements.txt                  <-- Production dependencies
+    ├── requirements-dev.txt              <-- Testing and linting dependencies
+    │
+    ├── assets/                           <-- Branding and static assets
+    │   └── krcs_60_years.svg             <-- Official KRCS 60 Years responsive vector logo
+    │
+    ├── core/                             <-- Core ETL & Validation Engines
+    │   ├── ingestion.py                  <-- Multi-format register parser & skiprows resolution
+    │   ├── cleaning.py                   <-- Demographic trimming, date coercions, UIC handling
+    │   ├── validation.py                 <-- 12 DQA rule engines and severity classifications
+    │   ├── runner.py                     <-- Pipeline orchestrator and SHA-256 caching
+    │   ├── override.py                   <-- Supervisor HMAC token and exemption manager
+    │   └── diagnostics.py                <-- Zero-PII diagnostic bundle generator
+    │
+    ├── analytics/                        <-- Indicator Calculation Engines
+    │   ├── engine.py                     <-- Cascade coordination & period aggregation
+    │   ├── defined_package.py            <-- Routine screening & commodities pathways
+    │   ├── prep.py                       <-- PrEP screening, eligibility, new, and continuations
+    │   ├── hts.py / art.py               <-- Testing, positivity, and linkage cascades
+    │   ├── tb.py / sti.py                <-- Clinical screening and treatment cascades
+    │   ├── condoms.py / nsp.py           <-- Commodity distributions & client deduplication
+    │   └── viral_load.py                 <-- Viral suppression and LLV categorizations
+    │
+    ├── reporting/                        <-- Report Generation Engines
+    │   ├── template_manager.py           <-- YAML visual styles, KRCS palettes, openpyxl fonts
+    │   ├── excel_exporter.py             <-- Summary & Age x Sex disaggregation sheets
+    │   ├── cleaned_data_exporter.py      <-- Streaming cleaned data workbooks
+    │   ├── dqa_exporter.py               <-- Formatted DQA exceptions reports
+    │   └── package_builder.py            <-- Master workbook & ZIP package assembler
+    │
+    ├── ui/                               <-- Streamlit Presentation Layer
+    │   ├── theme.py                      <-- KRCS theme engine, CSS injection, navbar brand
+    │   ├── dashboard.py / upload.py      <-- Workflow and analytical views
+    │   ├── processing.py / data_quality.py<-- Pipeline status & DQA interfaces
+    │   └── analytics.py / exports.py     <-- Interactive graphs and export downloads
+    │
+    ├── AYP/                              <-- Adolescents & Young People Submodule
+    │   ├── analytics/                    <-- Integrated Tracker & AYPLHIV calculation engines
+    │   ├── core/ / ui/ / reporting/      <-- AYP ingestion, UI views, and disaggregated exports
+    │
+    ├── config/                           <-- Declarative YAML Configurations
+    │   ├── populations/                  <-- fsw.yaml, msm.yaml, pwid.yaml, tg.yaml, vp.yaml
+    │   ├── reporting/                    <-- excel_templates.yaml (fonts, borders, colors)
+    │   └── periods.yaml                  <-- Period definitions & column mappings
+    │
+    └── tests/                            <-- Automated Test Suite
+        ├── unit/                         <-- Unit tests for indicators, DQA, and parsers
+        ├── integration/                  <-- Pipeline regression and network isolation tests
+        └── test_logo_dpr.py              <-- Playwright DPR & visual navbar verification tests
 ```
+
+---
+
+## Data Privacy & Kenya DPA 2019 Compliance
+
+DATAFLOW is specifically engineered to comply with the **Kenya Data Protection Act (2019)** for handling sensitive healthcare information:
+
+1. **Zero External Sockets:** Outbound socket connections are strictly intercepted and blocked (`tests/integration/test_network_isolation.py`). No telemetry, crash data, or analytics leave the computer.
+2. **Localhost Loopback Only:** The web interface binds exclusively to `127.0.0.1:8501`. It cannot be discovered or accessed across external or public networks.
+3. **In-Memory Transformation:** Raw registers, client names, national ID numbers, and patient UICs are held in temporary memory during processing and are never stored in external databases.
+4. **Deterministic Pseudonymization:** Cleaned datasets can be exported with client identifiers masked using HMAC-SHA256 (`MASK-XXXX`), allowing secondary program review without exposing identity.
+5. **Sanitized Support Diagnostics:** Diagnostic bundles automatically redact client UICs, CCC numbers, NUPIs, and Peer Educator identifiers using regular expression redaction before bundling system logs.
 
 ---
 
 ## Testing & Quality Assurance
 
-To execute the complete regression test suite:
+To run the automated test suite locally:
 
 ```powershell
-# Run all unit and integration tests
-python -m pytest tests/unit tests/integration -v
+cd dataflow-agent-pack
 
-# Run network isolation socket interception test
-python -m pytest tests/integration/test_network_isolation.py -v
+# Run complete test suite (unit and integration)
+.\.venv\Scripts\pytest -v
 
-# Run 15-combination population x period matrix integration test
-python -m pytest tests/integration/test_population_period_matrix.py -v
+# Run network isolation verification (verifies zero outbound network connections)
+.\.venv\Scripts\pytest tests/integration/test_network_isolation.py -v
 
-# Run code style, typing, and formatting checks
-python -m ruff check app.py core ui reporting analytics utils scripts tests
-python -m ruff format --check app.py core ui reporting analytics utils scripts tests
-
-# Run security dependency vulnerability audit
-python -m pip_audit -r requirements.txt
+# Run high-DPI logo and theme verification tests (Playwright)
+.\.venv\Scripts\pytest tests/test_logo_dpr.py -v
 ```
 
 ---
 
-## Security, Privacy & Compliance
+## Troubleshooting & FAQ
 
-- **Kenya Data Protection Act (2019):** Designed specifically for health data protection. All patient identifiers (UICs, CCC numbers, NUPIs) are processed strictly in-memory or in local encrypted stores.
-- **Zero Outbound Sockets:** Rigorously verified via unit and integration tests (`tests/integration/test_network_isolation.py`). The application operates entirely offline with zero external network connectivity.
-- **Salted Identifier Masking:** Exported cohort data can be scrubbed using deterministic HMAC-SHA256 pseudo-hashes (`MASK-XXXX`) to facilitate external secondary research without exposing raw patient IDs.
-- **Sanitized Diagnostic Bundles:** Technical logs and system environment dumps generated for troubleshooting are scrubbed of all UICs, CCCs, NUPIs, and PE codes via multi-pattern regex redaction.
+### 1. "Python was not found" or "python is not recognized"
+- **Solution:** Ensure Python 3.11+ is installed from [python.org](https://www.python.org/downloads/). During installation, make sure to check **"Add python.exe to PATH"**.
+
+### 2. "Port 8501 Conflict Detected"
+- **Cause:** Another Streamlit process or application is already using port 8501.
+- **Solution:** The PowerShell launcher will detect the conflicting process and offer to close it, or you can specify a different port:
+  ```powershell
+  .\run_launcher.ps1 -Port 8502
+  ```
+
+### 3. "Running Scripts is Disabled on this System" (PowerShell Execution Policy)
+- **Solution:** Use `run_launcher.bat` (which automatically bypasses execution restrictions safely for that session), or run:
+  ```powershell
+  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+  .\run_launcher.ps1
+  ```
 
 ---
 
-## License & Support
+## Support & Governance
 
-DATAFLOW is proprietary software developed for Key Population HIV prevention and treatment reporting programs. For technical support, bug reports, or feature requests, contact the program M&E technical support team.
+DATAFLOW is maintained under the Kenya Red Cross Society (KRCS) Global Fund HIV/TB Key Populations and AYP Program.
+
+For technical assistance, bug reports, or indicator specification inquiries, contact your designated Regional M&E Specialist or the National PR M&E Unit.
