@@ -12,6 +12,8 @@ HTML components across all Streamlit pages. Strictly enforces .agents/rule.md:
 from __future__ import annotations
 
 import html
+from pathlib import Path
+import re
 from typing import Any
 import streamlit as st
 
@@ -989,6 +991,10 @@ _LIGHT_THEME_CSS = f"""
     background-color: {ALERT_LIGHT_ERROR_BG} !important;
     border: 1.5px solid {ALERT_LIGHT_ERROR_BORDER} !important;
 }}
+
+.krcs-navbar-brand {{
+    color: #21201E !important;
+}}
 </style>
 """
 
@@ -1010,6 +1016,10 @@ body {{
 [data-testid="stHeader"] {{
     background-color: rgba(21, 20, 19, 0.96) !important;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+}}
+
+.krcs-navbar-brand {{
+    color: #FAF5F0 !important;
 }}
 
 [data-testid="stSidebar"],
@@ -1577,6 +1587,101 @@ button[kind="secondary"]:hover *,
 # 2. UI CONTAINER & INJECTION FUNCTIONS
 # =============================================================================
 
+@st.cache_resource
+def _krcs_svg() -> str:
+    """Reads, strips XML prolog/DOCTYPE, recolors charcoal to currentColor, and caches KRCS SVG logo."""
+    svg_path = Path(__file__).resolve().parent.parent / "assets" / "krcs_60_years.svg"
+    if not svg_path.exists():
+        return ""
+    with open(svg_path, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    # 1. Strip XML prolog, DOCTYPE, and comments
+    content = re.sub(r"<\?xml[^>]*\?>", "", content, flags=re.IGNORECASE)
+    content = re.sub(r"<!DOCTYPE[^>]*>", "", content, flags=re.IGNORECASE)
+    content = re.sub(r"<!--.*?-->", "", content, flags=re.DOTALL)
+    content = content.strip()
+
+    # 2. Replace charcoal (#21201e, rgb(33,32,30), case-insensitive) in fill="..." and style/class blocks
+    charcoal_re = r"#(?:21201[eE]|393837|3e3c3b|4c4a49|3f3d3c|474544|464443|41403f|4b4948|484645|444241|353535|262626|111(?:111)?|101(?:010)?)|rgb\(33,\s*32,\s*30\)"
+    content = re.sub(
+        rf'fill=["\'](?:{charcoal_re})["\']',
+        'fill="currentColor"',
+        content,
+        flags=re.IGNORECASE,
+    )
+    content = re.sub(
+        rf'fill:\s*(?:{charcoal_re})',
+        'fill:currentColor',
+        content,
+        flags=re.IGNORECASE,
+    )
+
+    # 3. Add class="krcs-logo" role="img" aria-label="Kenya Red Cross Society, 60 Years" to <svg>
+    def _clean_svg_tag(match: re.Match) -> str:
+        attrs = match.group(1)
+        attrs = re.sub(r'\s+class=["\'][^"\']*["\']', "", attrs)
+        attrs = re.sub(r'\s+role=["\'][^"\']*["\']', "", attrs)
+        attrs = re.sub(r'\s+aria-label=["\'][^"\']*["\']', "", attrs)
+        attrs = re.sub(r'\s+width=["\'][^"\']*["\']', "", attrs)
+        attrs = re.sub(r'\s+height=["\'][^"\']*["\']', "", attrs)
+        return f'<svg class="krcs-logo" role="img" aria-label="Kenya Red Cross Society, 60 Years"{attrs}>'
+
+    content = re.sub(r"<svg([^>]*)>", _clean_svg_tag, content, count=1)
+    return content
+
+
+def inject_krcs_logo() -> None:
+    """Injects KRCS 60 Years SVG logo into top navbar replacing the Deploy button."""
+    svg_markup = _krcs_svg()
+    if not svg_markup:
+        return
+
+    payload = f"""
+<style>
+/* 1. Hide Deploy button properly across Streamlit versions */
+.stDeployButton,
+[data-testid="stAppDeployButton"],
+[data-testid="stDeployButton"] {{
+    display: none !important;
+}}
+
+/* 2. KRCS Top Navbar Brand Container */
+.krcs-navbar-brand {{
+    position: fixed;
+    top: 0;
+    right: 4.5rem;
+    height: var(--header-height, 3.75rem);
+    display: flex;
+    align-items: center;
+    z-index: 999990;
+    pointer-events: none;
+    color: var(--text-color, inherit);
+}}
+
+/* Ensure responsiveness to Streamlit dark theme settings */
+[data-theme="dark"] .krcs-navbar-brand,
+.stApp[data-theme="dark"] .krcs-navbar-brand,
+[data-testid="stAppViewContainer"].dark .krcs-navbar-brand {{
+    color: #FAF5F0 !important;
+}}
+
+/* 3. KRCS SVG Logo sizing & crisp geometric rendering */
+.krcs-logo {{
+    height: 50px;
+    max-height: calc(100% - 10px);
+    width: auto;
+    display: block;
+    shape-rendering: geometricPrecision;
+}}
+</style>
+<div class="krcs-navbar-brand">
+    {svg_markup}
+</div>
+"""
+    st.markdown(payload, unsafe_allow_html=True)
+
+
 def inject_theme(extra_css: str = "") -> None:
     """Injects the unified Kenya Red Cross Society design system CSS once.
 
@@ -1591,6 +1696,7 @@ def inject_theme(extra_css: str = "") -> None:
     if extra_css:
         css_payload.append(f"<style>{extra_css}</style>")
     st.markdown("\n".join(css_payload), unsafe_allow_html=True)
+    inject_krcs_logo()
 
 
 def inject_scoped_css(css: str) -> None:

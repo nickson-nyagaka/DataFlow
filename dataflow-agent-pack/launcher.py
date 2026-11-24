@@ -51,6 +51,15 @@ active_module = st.session_state.get("active_module")
 # 1. MODULE CHOOSER SCREEN (when active_module is None)
 # -----------------------------------------------------------------------------
 if active_module is None:
+    with st.sidebar:
+        st.markdown("### 📊 DATAFLOW Gateway")
+        st.caption("Kenya Red Cross Society")
+        is_dark = (st.session_state.get("theme_mode", "light") == "dark")
+        toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
+        if st.button(toggle_label, use_container_width=True, key="gateway_theme_toggle"):
+            st.session_state["theme_mode"] = "light" if is_dark else "dark"
+            st.rerun()
+
     st.markdown(
         hero_html(
             title="DATAFLOW Multi-Module Gateway",
