@@ -112,6 +112,12 @@ def render_configuration() -> None:
         ]
         st.dataframe(pd.DataFrame(rule_data), use_container_width=True, hide_index=True)
 
+    # Power BI Integration & Targets Management (KVP)
+    from ui.powerbi_widgets import render_powerbi_integration_settings, render_powerbi_targets_section
+
+    render_powerbi_integration_settings("kp")
+    render_powerbi_targets_section("KVP")
+
     # Standard KRCS Footer
     st.markdown(footer_html(), unsafe_allow_html=True)
 

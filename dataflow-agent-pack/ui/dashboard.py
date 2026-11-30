@@ -55,6 +55,13 @@ from core.theme_tokens import (  # noqa: E402
     WHITE,
 )
 from core.workflow_manager import WorkflowStage  # noqa: E402
+from ui.period_cache import (  # noqa: E402
+    filter_df_by_geo,
+    get_cached_display_analytics,
+    get_cached_filtered_frames,
+    get_cached_period_kpi,
+    get_cached_period_summary,
+)
 from ui.session import (  # noqa: E402
     advance_workflow_stage,
     get_active_pipeline_result,
@@ -330,39 +337,6 @@ def render_dashboard() -> None:
             "and regional performance matrices automatically recalculate for the selected filters."
         )
 
-    # Match column name variants case-insensitively
-    def _match_column(df: pd.DataFrame | None, *names: str) -> str | None:
-        if df is None:
-            return None
-        col_lut = {c.lower().replace(" ", "_"): c for c in df.columns}
-        for n in names:
-            k = n.lower().replace(" ", "_")
-            if k in col_lut:
-                return col_lut[k]
-        return None
-
-    # Filter any tabular frame directly without groupby (Strict compliance with D-040 & D-041)
-    def _filter_df_by_geo(df: pd.DataFrame | None) -> pd.DataFrame | None:
-        if df is None or df.empty:
-            return df
-        filtered = df
-        reg_c = _match_column(filtered, "region", "REGION")
-        if reg_c and selected_region != "All Regions":
-            filtered = filtered[
-                filtered[reg_c].astype(str).str.strip().str.upper() == selected_region.strip().upper()
-            ]
-        county_c = _match_column(filtered, "county", "COUNTY")
-        if county_c and selected_county != "All Counties":
-            filtered = filtered[
-                filtered[county_c].astype(str).str.strip().str.upper() == selected_county.strip().upper()
-            ]
-        sr_c = _match_column(filtered, "sr_name", "SR_NAME", "SR Name", "sub_recipient", "sr")
-        if sr_c and selected_sr != "All Sub-Recipients":
-            filtered = filtered[
-                filtered[sr_c].astype(str).str.strip().str.upper() == selected_sr.strip().upper()
-            ]
-        return filtered
-
     is_filtered = (
         selected_region != "All Regions"
         or selected_county != "All Counties"
@@ -377,38 +351,15 @@ def render_dashboard() -> None:
         filter_tags.append(f"SR: {selected_sr}")
     filter_label = f" — [{', '.join(filter_tags)}]" if filter_tags else ""
 
-    # Resolve period-specific standardized summary table and KPI table with session caching
-    summary_cache_key = f"_summary_{population}_{selected_period}"
-    if summary_cache_key in st.session_state:
-        period_summary_df = st.session_state[summary_cache_key]
-    else:
-        if selected_period == (res.period_mode or "SEM").upper() and res.summary_df is not None:
-            period_summary_df = res.summary_df
-        else:
-            period_summary_df = build_export_summary(
-                cleaned_register=cleaned_reg,
-                cleaned_kplhiv=cleaned_kp,
-                population=population,
-                period_mode=selected_period,
-                precomputed_analytics=getattr(res, "precomputed_analytics", None),
-            )
-        st.session_state[summary_cache_key] = period_summary_df
+    # Resolve period-specific standardized summary table and KPI table with content-aware caching
+    period_summary_df = get_cached_period_summary(res, selected_period)
+    period_kpi_df = get_cached_period_kpi(res, selected_period)
 
-    kpi_cache_key = f"_kpi_{population}_{selected_period}"
-    if kpi_cache_key in st.session_state:
-        period_kpi_df = st.session_state[kpi_cache_key]
-    else:
-        period_kpi_df = compute_kpi_demographic_summary(
-            cleaned_reg,
-            population=population,
-            period_mode=selected_period,
-        )
-        st.session_state[kpi_cache_key] = period_kpi_df
-
-    filtered_summary = _filter_df_by_geo(period_summary_df)
-    filtered_reg = _filter_df_by_geo(cleaned_reg)
-    filtered_kp = _filter_df_by_geo(cleaned_kp)
-    filtered_kpi = _filter_df_by_geo(period_kpi_df)
+    filtered_summary = filter_df_by_geo(period_summary_df, selected_region, selected_county, selected_sr)
+    filtered_kpi = filter_df_by_geo(period_kpi_df, selected_region, selected_county, selected_sr)
+    filtered_reg, filtered_kp = get_cached_filtered_frames(
+        res, selected_region, selected_county, selected_sr
+    )
 
     filtered_total_cohort = (
         len(filtered_reg) if (is_filtered and filtered_reg is not None) else total_cohort
@@ -417,17 +368,19 @@ def render_dashboard() -> None:
         len(filtered_kp) if (is_filtered and filtered_kp is not None) else active_kplhiv
     )
 
-    # Dynamically compute display analytics for the selected period & geographical filters
-    disp = compute_display_analytics(
-        summary_df=filtered_summary,
-        reg_analyzed=filtered_reg,
-        kp_analyzed=filtered_kp,
-        population=population,
+    # Cached presentation analytics for the selected dataset hash, period & geographical filters
+    disp = get_cached_display_analytics(
+        res=res,
         period_mode=selected_period,
-        total_cohort=filtered_total_cohort,
-        active_kplhiv=filtered_active_kplhiv,
-        kpi_summary_df=filtered_kpi,
-        dqa_results=res.dqa_results,
+        filtered_summary=filtered_summary,
+        filtered_reg=filtered_reg,
+        filtered_kp=filtered_kp,
+        filtered_kpi=filtered_kpi,
+        filtered_total_cohort=filtered_total_cohort,
+        filtered_active_kplhiv=filtered_active_kplhiv,
+        selected_region=selected_region,
+        selected_county=selected_county,
+        selected_sr=selected_sr,
     )
 
     # Run-context hero banner

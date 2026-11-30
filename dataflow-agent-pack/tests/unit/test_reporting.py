@@ -627,10 +627,13 @@ def test_streaming_openxml_packaging() -> None:
         assert zip_path.is_file()
 
         # Re-open and verify Master workbook
+        from core.deduplication import deduplicate_register_by_uic
+
+        expected_reg = deduplicate_register_by_uic(reg_df)
         wb_master = openpyxl.load_workbook(master_path, data_only=True)
         assert "Cleaned Register" in wb_master.sheetnames
         ws_reg = wb_master["Cleaned Register"]
-        assert ws_reg.max_row == len(reg_df) + 1
+        assert ws_reg.max_row == len(expected_reg) + 1
         assert ws_reg.max_column == len(reg_df.columns)
         assert ws_reg.cell(row=1, column=1).value == reg_df.columns[0]
         assert ws_reg.cell(row=2, column=1).value == reg_df.iloc[0, 0]
@@ -639,7 +642,7 @@ def test_streaming_openxml_packaging() -> None:
         wb_cleaned = openpyxl.load_workbook(cleaned_path, data_only=True)
         assert "Cleaned Register" in wb_cleaned.sheetnames
         assert "Cleaned KPLHIV" in wb_cleaned.sheetnames
-        assert wb_cleaned["Cleaned Register"].max_row == len(reg_df) + 1
+        assert wb_cleaned["Cleaned Register"].max_row == len(expected_reg) + 1
 
         # Re-open and verify ZIP package
         with zipfile.ZipFile(zip_path, "r") as zf:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import zipfile
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -11,6 +14,7 @@ import openpyxl
 import pandas as pd
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
+from core.deduplication import deduplicate_register_by_uic
 from reporting.cleaned_data_exporter import (
     export_dataframe_sheet,
     generate_sheet_xml_rows,
@@ -244,15 +248,65 @@ def build_reporting_package(
     if progress_callback:
         progress_callback(45.0, "Streaming cleaned cohort XML rows for Master & Modular workbooks...")
 
-    is_large = len(cleaned_register) > 500
+    static_key = ""
+    if input_file_hash and input_file_hash != "N/A":
+        static_key = hashlib.sha256(
+            f"{input_file_hash}:{config_hash}:{pop_str}:{mask_identifiers}:dedup_v1".encode()
+        ).hexdigest()[:16]
+
+    static_cache_dir = out_dir / ".static_cache" / static_key if static_key else None
+    xml_cache_file = static_cache_dir / "register_rows.xml.zlib" if static_cache_dir else None
+    xml_meta_file = static_cache_dir / "register_meta.json" if static_cache_dir else None
+
     register_xml_bytes: bytes | None = None
     total_reg_rows: int | None = None
     last_reg_col: str | None = None
+    is_large = len(cleaned_register) > 500
+    export_register = cleaned_register
 
-    if is_large:
-        register_xml_bytes, total_reg_rows, last_reg_col = generate_sheet_xml_rows(
-            cleaned_register, mask_identifiers=mask_identifiers
-        )
+    if is_large and xml_cache_file is not None and xml_meta_file is not None:
+        if xml_cache_file.is_file() and xml_meta_file.is_file():
+            try:
+                meta = json.loads(xml_meta_file.read_text(encoding="utf-8"))
+                if (
+                    meta.get("input_file_hash") == input_file_hash
+                    and meta.get("config_hash") == config_hash
+                    and meta.get("population") == pop_str
+                    and meta.get("mask_identifiers") == mask_identifiers
+                ):
+                    register_xml_bytes = zlib.decompress(xml_cache_file.read_bytes())
+                    total_reg_rows = int(meta["total_reg_rows"])
+                    last_reg_col = str(meta["last_reg_col"])
+                    is_large = total_reg_rows > 501
+            except Exception:
+                register_xml_bytes = None
+
+    if register_xml_bytes is None:
+        export_register = deduplicate_register_by_uic(cleaned_register)
+        is_large = len(export_register) > 500
+        if is_large:
+            register_xml_bytes, total_reg_rows, last_reg_col = generate_sheet_xml_rows(
+                export_register, mask_identifiers=mask_identifiers
+            )
+            if static_cache_dir is not None and xml_cache_file is not None and xml_meta_file is not None:
+                try:
+                    static_cache_dir.mkdir(parents=True, exist_ok=True)
+                    xml_cache_file.write_bytes(zlib.compress(register_xml_bytes, level=1))
+                    xml_meta_file.write_text(
+                        json.dumps(
+                            {
+                                "input_file_hash": input_file_hash,
+                                "config_hash": config_hash,
+                                "population": pop_str,
+                                "mask_identifiers": mask_identifiers,
+                                "total_reg_rows": total_reg_rows,
+                                "last_reg_col": last_reg_col,
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    pass
 
     # 2. Build Master Multi-Tab Workbook
     master_wb = openpyxl.Workbook()
@@ -267,7 +321,7 @@ def build_reporting_package(
     export_dataframe_sheet(
         master_wb,
         "Cleaned Register",
-        cleaned_register,
+        export_register,
         mask_identifiers=mask_identifiers,
         config=manager,
         header_only=is_large,
@@ -330,8 +384,31 @@ def build_reporting_package(
     summary_wb.close()
     del summary_wb
 
+    def _static_artifact_valid(artifact_path: Path) -> bool:
+        if not (reuse_static_workbooks and artifact_path.is_file()):
+            return False
+        if not static_key:
+            return True
+        meta_path = artifact_path.with_suffix(artifact_path.suffix + ".meta.json")
+        if not meta_path.is_file():
+            return False
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            return meta.get("static_key") == static_key
+        except Exception:
+            return False
+
+    def _write_static_meta(artifact_path: Path) -> None:
+        if not static_key:
+            return
+        try:
+            meta_path = artifact_path.with_suffix(artifact_path.suffix + ".meta.json")
+            meta_path.write_text(json.dumps({"static_key": static_key}), encoding="utf-8")
+        except OSError:
+            pass
+
     cleaned_data_path = out_dir / f"02_Cleaned_Data_{pop_str}.xlsx"
-    reuse_cleaned = reuse_static_workbooks and cleaned_data_path.exists()
+    reuse_cleaned = _static_artifact_valid(cleaned_data_path)
     if is_large and register_xml_bytes is not None:
         if not reuse_cleaned:
             cleaned_wb = openpyxl.Workbook()
@@ -340,7 +417,7 @@ def build_reporting_package(
             export_dataframe_sheet(
                 cleaned_wb,
                 "Cleaned Register",
-                cleaned_register,
+                export_register,
                 mask_identifiers=mask_identifiers,
                 config=manager,
                 header_only=True,
@@ -384,13 +461,15 @@ def build_reporting_package(
             f1.result()
             if f2 is not None:
                 f2.result()
+        if not reuse_cleaned:
+            _write_static_meta(cleaned_data_path)
         del register_xml_bytes
     elif not reuse_cleaned:
         cleaned_wb = openpyxl.Workbook(write_only=True)
         export_dataframe_sheet(
             cleaned_wb,
             "Cleaned Register",
-            cleaned_register,
+            export_register,
             mask_identifiers=mask_identifiers,
             config=manager,
         )
@@ -404,9 +483,10 @@ def build_reporting_package(
         cleaned_wb.save(cleaned_data_path)
         cleaned_wb.close()
         del cleaned_wb
+        _write_static_meta(cleaned_data_path)
 
     dqa_path = out_dir / f"03_DQA_Exceptions_{pop_str}.xlsx"
-    if not (reuse_static_workbooks and dqa_path.exists()):
+    if not _static_artifact_valid(dqa_path):
         dqa_wb = openpyxl.Workbook()
         if dqa_wb.active is not None:
             dqa_wb.remove(dqa_wb.active)
@@ -416,6 +496,7 @@ def build_reporting_package(
         dqa_wb.save(dqa_path)
         dqa_wb.close()
         del dqa_wb
+        _write_static_meta(dqa_path)
 
     # Standalone Age x Sex Disaggregation workbook per D-039
     disagg_path: Path | None = None

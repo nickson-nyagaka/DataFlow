@@ -53,10 +53,15 @@ def _count_flags(df: pd.DataFrame, *cols: str) -> int:
     matched_cols = [col_map[c.strip().lower()] for c in cols if c.strip().lower() in col_map]
     if not matched_cols:
         return 0
-    series = [df[c] for c in matched_cols]
-    mask = (series[0] == 1) | (series[0] == "1") | (series[0] is True)
-    for s in series[1:]:
-        mask = mask | (s == 1) | (s == "1") | (s is True)
+
+    def _is_one(s: pd.Series) -> pd.Series:
+        if pd.api.types.is_numeric_dtype(s.dtype):
+            return s == 1
+        return (s == 1) | (s == "1")
+
+    mask = _is_one(df[matched_cols[0]])
+    for c in matched_cols[1:]:
+        mask = mask | _is_one(df[c])
     return int(mask.sum())
 
 
@@ -558,15 +563,20 @@ def extract_demographic_pyramid(
             sex_col = next((c for c in reg_df.columns if any(t in c.lower() for t in ["sex", "gender"])), None)
 
         if sex_col is not None:
-            def _norm_sex(val: object) -> str:
-                s = str(val).strip().upper()
-                if s in ["M", "MALE", "1", "MAN", "M."]:
-                    return "M"
-                if s in ["F", "FEMALE", "2", "WOMAN", "F."]:
-                    return "F"
-                return "Unknown"
+            import numpy as np
 
-            clean_sex = reg_df[sex_col].apply(_norm_sex)
+            s_upper = reg_df[sex_col].astype(str).str.strip().str.upper()
+            clean_sex = pd.Series(
+                np.select(
+                    [
+                        s_upper.isin(["M", "MALE", "1", "MAN", "M."]),
+                        s_upper.isin(["F", "FEMALE", "2", "WOMAN", "F."]),
+                    ],
+                    ["M", "F"],
+                    default="Unknown",
+                ),
+                index=reg_df.index,
+            )
 
             for idx, (b_hyphen, b_endash) in enumerate([
                 ("Below 15", "Below 15"),

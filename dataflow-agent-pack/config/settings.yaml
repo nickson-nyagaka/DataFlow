@@ -6,4 +6,11 @@ mask_identifiers_by_default: false
 temp_dir: "runtime/temporary"
 export_dir: "runtime/exports"
 log_dir: "runtime/logs"
+powerbi:
+  output_subdir: "PowerBI"
+  historical_retention_count: 10
+  stale_lock_seconds: 300
+  onedrive_override_path: null
+  onedrive_sync_timeout_seconds: 30
+  onedrive_poll_interval_seconds: 1.0
 

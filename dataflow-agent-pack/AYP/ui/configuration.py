@@ -57,4 +57,9 @@ with section_container("sec_ayp_cfg_disagg"):
     for b in cfg.age_disaggregations.brackets:
         st.markdown(f"- **{b.label}:** Ages {b.min_age} to {b.max_age}")
 
+from ui.powerbi_widgets import render_powerbi_integration_settings, render_powerbi_targets_section
+
+render_powerbi_integration_settings("agyw")
+render_powerbi_targets_section("AGYW")
+
 st.markdown(footer_html(), unsafe_allow_html=True)

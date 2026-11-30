@@ -23,6 +23,12 @@ from core.theme_tokens import (
     ROSE_400,
 )
 from core.workflow_manager import WorkflowStage
+from ui.period_cache import (
+    get_cached_display_analytics,
+    get_cached_period_kpi,
+    get_cached_period_summary,
+    result_fingerprint,
+)
 from ui.session import advance_workflow_stage, render_access_guard
 from ui.theme import (
     card_container,
@@ -146,10 +152,14 @@ def render_exports() -> None:
         with col_stat3:
             st.metric("Cohort Records", f"{result.total_cohort:,}")
 
-    # Seed initial export bundle cache for current result so switching back is instant
+    st.session_state["period_mode"] = selected_period
+
+    fp = result_fingerprint(result)
+    orig_period = (result.period_mode or "SEM").upper()
+
+    # Seed initial export bundle cache for processed result so switching back is instant
     init_bundle_key = (
-        f"_export_bundle_{result.input_file_hash}_{result.population}_"
-        f"{(result.period_mode or '').upper()}_{mask_ident}"
+        f"_export_bundle_{fp}_{result.population}_{orig_period}_{mask_ident}"
     )
     if init_bundle_key not in st.session_state and result.package_paths:
         st.session_state[init_bundle_key] = (
@@ -158,95 +168,50 @@ def render_exports() -> None:
             result.display_analytics,
         )
 
-    # Regenerate reporting packages if selected period differs from active result's period
-    if selected_period != (result.period_mode or "").upper():
-        bundle_key = (
-            f"_export_bundle_{result.input_file_hash}_{result.population}_"
-            f"{selected_period}_{mask_ident}"
-        )
-        if bundle_key in st.session_state:
-            new_summary_df, new_package_paths, new_disp = st.session_state[bundle_key]
-            result.period_mode = selected_period
-            result.summary_df = new_summary_df
-            result.package_paths = new_package_paths
-            result.display_analytics = new_disp
-            st.session_state["pipeline_result"] = result
-            st.session_state["period_mode"] = selected_period
-            st.rerun()
+    # Lightweight period-specific summary & analytics (no automatic 186k Excel/ZIP rebuild on dropdown change)
+    period_summary_df = get_cached_period_summary(result, selected_period)
+    period_kpi_df = get_cached_period_kpi(result, selected_period)
+    period_disp = get_cached_display_analytics(
+        res=result,
+        period_mode=selected_period,
+        filtered_summary=period_summary_df,
+        filtered_reg=result.cleaned_register,
+        filtered_kp=result.cleaned_kplhiv,
+        filtered_kpi=period_kpi_df,
+        filtered_total_cohort=result.total_cohort,
+        filtered_active_kplhiv=result.active_kplhiv,
+    )
 
-        with st.spinner(f"Generating analytics and reporting packages for {result.population} ({selected_period})..."):
-            from analytics.demographics import compute_kpi_demographic_summary
-            from analytics.display_summary import compute_display_analytics
-            from reporting.package_builder import build_reporting_package
-            from reporting.summary_builder import build_export_summary
+    bundle_key = f"_export_bundle_{fp}_{result.population}_{selected_period}_{mask_ident}"
+    if bundle_key in st.session_state:
+        _, active_package_paths, _ = st.session_state[bundle_key]
+    else:
+        # Prepare lightweight standalone summary workbook without rebuilding full Master/ZIP
+        summary_wb_key = f"_export_summary_wb_{fp}_{result.population}_{selected_period}"
+        if summary_wb_key not in st.session_state or not Path(st.session_state[summary_wb_key]).is_file():
+            import openpyxl
 
-            summary_cache_key = f"_summary_{result.population}_{selected_period}"
-            if summary_cache_key in st.session_state:
-                new_summary_df = st.session_state[summary_cache_key]
-            else:
-                new_summary_df = build_export_summary(
-                    cleaned_register=result.cleaned_register,
-                    cleaned_kplhiv=result.cleaned_kplhiv,
-                    population=result.population,
-                    period_mode=selected_period,
-                    precomputed_analytics=getattr(result, "precomputed_analytics", None),
-                )
-                st.session_state[summary_cache_key] = new_summary_df
+            from reporting.excel_exporter import export_summary_sheet
+            from reporting.template_manager import get_template_manager
 
-            kpi_cache_key = f"_kpi_{result.population}_{selected_period}"
-            if kpi_cache_key in st.session_state:
-                new_kpi_summary_df = st.session_state[kpi_cache_key]
-            else:
-                new_kpi_summary_df = compute_kpi_demographic_summary(
-                    result.cleaned_register,
-                    population=result.population,
-                    period_mode=selected_period,
-                )
-                st.session_state[kpi_cache_key] = new_kpi_summary_df
+            manager = get_template_manager()
+            layout = manager.get_layout_for(result.population, selected_period)
+            s_name = manager.get_sheet_name_for(result.population, selected_period)
+            out_summary = Path("runtime/exports") / f"01_Summary_{result.population.upper()}_{selected_period}.xlsx"
+            out_summary.parent.mkdir(parents=True, exist_ok=True)
+            wb = openpyxl.Workbook()
+            if wb.active is not None:
+                wb.remove(wb.active)
+            export_summary_sheet(wb, s_name, period_summary_df, layout, config=manager)
+            wb.save(out_summary)
+            wb.close()
+            st.session_state[summary_wb_key] = out_summary
 
-            new_disp = compute_display_analytics(
-                summary_df=new_summary_df,
-                reg_analyzed=result.cleaned_register,
-                kp_analyzed=result.cleaned_kplhiv,
-                population=result.population,
-                period_mode=selected_period,
-                total_cohort=result.total_cohort,
-                active_kplhiv=result.active_kplhiv,
-                kpi_summary_df=new_kpi_summary_df,
-                dqa_results=result.dqa_results,
-            )
-
-            dqa_exc_df = result.dqa_results.exceptions_df if result.dqa_results else None
-            extra_sheets = None
-            if str(result.population).upper() == "CONSOLIDATED":
-                extra_sheets = {}
-                if new_disp.get("typology_breakdown"):
-                    import pandas as _pd
-                    extra_sheets["Typology_Summary"] = _pd.DataFrame(new_disp["typology_breakdown"])
-                if getattr(result, "consolidation_audit", None) is not None:
-                    extra_sheets["Consolidation_Audit"] = result.consolidation_audit.to_dataframe()
-
-            new_package_paths = build_reporting_package(
-                cleaned_register=result.cleaned_register,
-                cleaned_kplhiv=result.cleaned_kplhiv,
-                population=result.population,
-                period_mode=selected_period,
-                dqa_exceptions_df=dqa_exc_df,
-                input_file_hash=result.input_file_hash,
-                config_hash=result.config_hash,
-                mask_identifiers=mask_ident,
-                extra_sheets=extra_sheets,
-                precomputed_summary=new_summary_df,
-                reuse_static_workbooks=True,
-            )
-            st.session_state[bundle_key] = (new_summary_df, new_package_paths, new_disp)
-            result.period_mode = selected_period
-            result.summary_df = new_summary_df
-            result.package_paths = new_package_paths
-            result.display_analytics = new_disp
-            st.session_state["pipeline_result"] = result
-            st.session_state["period_mode"] = selected_period
-            st.rerun()
+        active_package_paths = {
+            "summary_workbook": st.session_state[summary_wb_key],
+            "cleaned_data_workbook": (result.package_paths or {}).get("cleaned_data_workbook"),
+            "dqa_workbook": (result.package_paths or {}).get("dqa_workbook"),
+        }
 
     st.divider()
     if str(result.population).upper() == "CONSOLIDATED":
@@ -256,13 +221,58 @@ def render_exports() -> None:
             "`Consolidation_Audit` tabs.",
             icon="🧩",
         )
-    st.success("**Ready for Export:** Your reporting package has been successfully generated.", icon="🎉")
+
+    master_path = active_package_paths.get("master_workbook")
+    zip_path = active_package_paths.get("zip_package")
+    package_built = bool(master_path and Path(master_path).exists() and zip_path and Path(zip_path).exists())
+
+    if package_built:
+        st.success(f"**Ready for Export ({selected_period}):** Reporting package is available for download.", icon="🎉")
+    else:
+        st.info(
+            f"**{selected_period} Summary Ready:** Period summary preview and Service Summary export updated instantly. "
+            f"Click below to assemble the full `{selected_period}` Master Excel & ZIP package on demand.",
+            icon="⚡",
+        )
+        if st.button(
+            f"📦 Generate Full {selected_period} Master Excel & ZIP Package",
+            type="primary",
+            key=f"btn_generate_pkg_{selected_period}",
+            use_container_width=True,
+        ):
+            with st.spinner(f"Assembling full {result.population} ({selected_period}) Master Excel & ZIP package..."):
+                from reporting.package_builder import build_reporting_package
+
+                dqa_exc_df = result.dqa_results.exceptions_df if result.dqa_results else None
+                extra_sheets = None
+                if str(result.population).upper() == "CONSOLIDATED":
+                    extra_sheets = {}
+                    if period_disp.get("typology_breakdown"):
+                        import pandas as _pd
+
+                        extra_sheets["Typology_Summary"] = _pd.DataFrame(period_disp["typology_breakdown"])
+                    if getattr(result, "consolidation_audit", None) is not None:
+                        extra_sheets["Consolidation_Audit"] = result.consolidation_audit.to_dataframe()
+
+                new_package_paths = build_reporting_package(
+                    cleaned_register=result.cleaned_register,
+                    cleaned_kplhiv=result.cleaned_kplhiv,
+                    population=result.population,
+                    period_mode=selected_period,
+                    dqa_exceptions_df=dqa_exc_df,
+                    input_file_hash=result.input_file_hash,
+                    config_hash=result.config_hash,
+                    mask_identifiers=mask_ident,
+                    extra_sheets=extra_sheets,
+                    precomputed_summary=period_summary_df,
+                    reuse_static_workbooks=True,
+                )
+                st.session_state[bundle_key] = (period_summary_df, new_package_paths, period_disp)
+                st.rerun()
 
     # 5. Download Options
     st.subheader("2. Primary Export Packages")
 
-    master_path = result.package_paths.get("master_workbook")
-    zip_path = result.package_paths.get("zip_package")
     master_bytes = None
     zip_bytes = None
 
@@ -285,7 +295,9 @@ def render_exports() -> None:
             )
         else:
             st.button(
-                "📘 Master Excel Package Unavailable", disabled=True, use_container_width=True
+                f"📘 Generate {selected_period} Package Above to Download Master Excel",
+                disabled=True,
+                use_container_width=True,
             )
 
     with col_zip:
@@ -304,7 +316,11 @@ def render_exports() -> None:
                 help="ZIP archive containing individual standalone workbooks for each reporting module.",
             )
         else:
-            st.button("🗜️ Modular ZIP Archive Unavailable", disabled=True, use_container_width=True)
+            st.button(
+                f"🗜️ Generate {selected_period} Package Above to Download ZIP",
+                disabled=True,
+                use_container_width=True,
+            )
 
     st.divider()
 
@@ -316,10 +332,10 @@ def render_exports() -> None:
     c3, _ = st.columns(2)
 
     # Summary Report Workbook
-    summary_path = result.package_paths.get("summary_workbook")
-    disagg_path = result.package_paths.get("disaggregation_workbook")
-    cleaned_path = result.package_paths.get("cleaned_data_workbook")
-    dqa_path = result.package_paths.get("dqa_workbook")
+    summary_path = active_package_paths.get("summary_workbook")
+    disagg_path = active_package_paths.get("disaggregation_workbook")
+    cleaned_path = active_package_paths.get("cleaned_data_workbook")
+    dqa_path = active_package_paths.get("dqa_workbook")
 
     with c1:
         st.markdown("**Service Summary Report**")
@@ -338,7 +354,7 @@ def render_exports() -> None:
             st.download_button(
                 label="Download Summary (from Master) 📥",
                 data=master_bytes,
-                file_name=f"Summary_Report_{result.population}_{result.period_mode}.xlsx",
+                file_name=f"Summary_Report_{result.population}_{selected_period}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key="btn_summary_master",
                 use_container_width=True,
@@ -363,7 +379,7 @@ def render_exports() -> None:
             st.download_button(
                 label="Download Disaggregations (from Master) 📥",
                 data=master_bytes,
-                file_name=f"Disaggregations_{result.population}_{result.period_mode}.xlsx",
+                file_name=f"Disaggregations_{result.population}_{selected_period}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key="btn_disagg_master",
                 use_container_width=True,
@@ -423,7 +439,7 @@ def render_exports() -> None:
             st.download_button(
                 label="Download Cleaned Register (from Master) 📥",
                 data=master_bytes,
-                file_name=f"Cleaned_Register_{result.population}_{result.period_mode}.xlsx",
+                file_name=f"Cleaned_Register_{result.population}_{selected_period}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key="btn_clean_reg_master",
                 use_container_width=True,
@@ -436,11 +452,104 @@ def render_exports() -> None:
             st.download_button(
                 label="Download Cleaned KPLHIV (from Master) 📥",
                 data=master_bytes,
-                file_name=f"Cleaned_KPLHIV_{result.population}_{result.period_mode}.xlsx",
+                file_name=f"Cleaned_KPLHIV_{result.population}_{selected_period}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key="btn_clean_kp_master",
                 use_container_width=True,
             )
+
+    # 7. Publish to Power BI (Consolidated KVP SEM only)
+    st.divider()
+    st.subheader("4. Publish to Power BI")
+    st.caption("Publish validated Consolidated KVP (SEM) Register & Summary to Power BI Desktop.")
+
+    from core.powerbi import (
+        DatasetLockError,
+        PowerBIValidationError,
+        PublicationError,
+        PublicationFileLockError,
+        check_kvp_publish_readiness,
+        get_kvp_publication_status,
+        publish_kvp_pipeline_result,
+    )
+
+    readiness = check_kvp_publish_readiness(result)
+    pbi_status = get_kvp_publication_status()
+    latest_manifest = pbi_status.get("manifest")
+
+    col_pbi_1, col_pbi_2, col_pbi_3, col_pbi_4 = st.columns(4)
+    with col_pbi_1:
+        st.metric("Readiness", "Ready" if readiness.ready else "Not Eligible")
+    with col_pbi_2:
+        st.metric(
+            "Latest Status",
+            "Published" if pbi_status["has_latest"] else "None",
+        )
+    with col_pbi_3:
+        st.metric(
+            "Reporting Period",
+            latest_manifest.reporting_period if latest_manifest else "SEM",
+        )
+    with col_pbi_4:
+        sync_state = latest_manifest.onedrive_sync.status.upper() if latest_manifest else "N/A"
+        st.metric("OneDrive Sync", sync_state)
+
+    if latest_manifest:
+        st.caption(
+            f"**Last Publication:** `{latest_manifest.publication_timestamp}` | "
+            f"**Version ID:** `{latest_manifest.publication_id}` | "
+            f"**Validation:** `{latest_manifest.validation_status}` | "
+            f"**Rows:** `{latest_manifest.register_row_count:,}`"
+        )
+
+    if pbi_status.get("is_locked"):
+        st.warning("A KVP Power BI publication is currently active.", icon="⏳")
+
+    if not readiness.ready:
+        for reason in readiness.reasons:
+            st.info(reason, icon="ℹ️")
+    else:
+        for warn in readiness.warnings:
+            st.warning(warn, icon="⚠️")
+
+        confirm_replace = True
+        if pbi_status["has_latest"]:
+            confirm_replace = st.checkbox(
+                "Approve replacing the current Power BI Latest KVP dataset (previous version will be archived in Historical).",
+                value=False,
+                key="chk_confirm_kvp_pbi_replace",
+            )
+
+        if st.button(
+            "🚀 Publish Consolidated KVP to Power BI",
+            type="primary",
+            disabled=(not confirm_replace or bool(pbi_status.get("is_locked"))),
+            key="btn_publish_kvp_powerbi",
+            use_container_width=True,
+        ):
+            with st.spinner("Validating, staging, and publishing Consolidated KVP to Power BI..."):
+                try:
+                    pub_res = publish_kvp_pipeline_result(result)
+                    st.success(
+                        f"**Published KVP to Power BI:** `{pub_res.publication_id}` "
+                        f"({pub_res.manifest.register_row_count:,} register rows). "
+                        "You may now refresh Power BI Desktop.",
+                        icon="✅",
+                    )
+                except DatasetLockError as exc:
+                    st.warning(f"Publication already in progress: {exc}", icon="🔒")
+                except PublicationFileLockError as exc:
+                    st.error(
+                        f"File locked (`{exc.locked_file.name}`): {exc}\n\n"
+                        "Close Power BI Desktop or Excel if open and retry.",
+                        icon="🔒",
+                    )
+                except (PowerBIValidationError, PublicationError, ValueError) as exc:
+                    st.error(f"Power BI publication failed: {exc}", icon="❌")
+
+    from ui.powerbi_widgets import render_powerbi_history_section
+
+    render_powerbi_history_section("KVP")
 
     # Standard KRCS Footer
     st.markdown(footer_html(), unsafe_allow_html=True)

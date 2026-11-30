@@ -359,6 +359,7 @@ def run_full_pipeline(
             timestamp=ts,
             cached=False,
             progress_snapshot=pm.snapshot(),
+            precomputed_analytics=analytics_dict,
         )
 
         # Cache result

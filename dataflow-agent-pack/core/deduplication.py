@@ -62,3 +62,38 @@ def get_duplicate_uic_summary(
         "duplicate_uics": int(len(dup_uics)),
         "duplicate_rows": int(dup_uics.sum()),
     }
+
+
+DEFAULT_UIC_CANDIDATES: tuple[str, ...] = (
+    "kp_vp_unique_identifier_code",
+    "kp_vp_unique_identifier_code_",
+    "uic",
+    "unique_identifier_code",
+    "client_uic",
+    "program_uic",
+)
+
+
+def deduplicate_register_by_uic(
+    df: pd.DataFrame,
+    uic_col: str | None = None,
+) -> pd.DataFrame:
+    """Drops duplicate rows by normalized non-empty UIC (keeping first occurrence).
+
+    Preserves rows where UIC is null/blank or when no UIC column exists.
+    """
+    if df is None or df.empty:
+        return df
+
+    candidates = (uic_col,) + DEFAULT_UIC_CANDIDATES if uic_col else DEFAULT_UIC_CANDIDATES
+    resolved_col = next((c for c in candidates if c and c in df.columns), None)
+    if resolved_col is None:
+        return df
+
+    raw_series = df[resolved_col]
+    norm = raw_series.astype(str).str.strip().str.upper()
+    valid_mask = raw_series.notna() & (~norm.isin(["", "NAN", "NONE"]))
+    dup_mask = valid_mask & norm.duplicated(keep="first")
+    if not dup_mask.any():
+        return df
+    return df.loc[~dup_mask].reset_index(drop=True)

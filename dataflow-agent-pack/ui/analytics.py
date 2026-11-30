@@ -97,6 +97,13 @@ CHART_PALETTE_12 = getattr(
     getattr(core.theme_tokens, "CHART_CATEGORICAL", []),
 )
 from core.workflow_manager import WorkflowStage  # noqa: E402
+from ui.period_cache import (  # noqa: E402
+    filter_df_by_geo,
+    get_cached_filtered_frames,
+    get_cached_period_kpi,
+    get_cached_period_summary,
+    result_fingerprint,
+)
 from ui.session import (  # noqa: E402
     advance_workflow_stage,
     get_active_pipeline_result,
@@ -449,44 +456,6 @@ def render_analytics() -> None:
             key="sel_analytics_typology",
         )
 
-    # Match column name variants case-insensitively
-    def _match_column(df: pd.DataFrame | None, *names: str) -> str | None:
-        if df is None:
-            return None
-        col_lut = {c.lower().replace(" ", "_"): c for c in df.columns}
-        for n in names:
-            k = n.lower().replace(" ", "_")
-            if k in col_lut:
-                return col_lut[k]
-        return None
-
-    # Filter any tabular frame directly without groupby (Strict compliance with D-040 & D-041)
-    def _filter_df_by_geo(df: pd.DataFrame | None) -> pd.DataFrame | None:
-        if df is None or df.empty:
-            return df
-        filtered = df
-        reg_c = _match_column(filtered, "region", "REGION")
-        if reg_c and selected_region != "All Regions":
-            filtered = filtered[
-                filtered[reg_c].astype(str).str.strip().str.upper() == selected_region.strip().upper()
-            ]
-        county_c = _match_column(filtered, "county", "COUNTY")
-        if county_c and selected_county != "All Counties":
-            filtered = filtered[
-                filtered[county_c].astype(str).str.strip().str.upper() == selected_county.strip().upper()
-            ]
-        sr_c = _match_column(filtered, "sr_name", "SR_NAME", "SR Name", "sub_recipient", "sr")
-        if sr_c and selected_sr != "All Sub-Recipients":
-            filtered = filtered[
-                filtered[sr_c].astype(str).str.strip().str.upper() == selected_sr.strip().upper()
-            ]
-        typ_c = _match_column(filtered, "key_vulnerable_population_type", "population_type")
-        if typ_c and selected_typology != "All Typologies":
-            filtered = filtered[
-                filtered[typ_c].astype(str).str.strip().str.upper() == selected_typology.strip().upper()
-            ]
-        return filtered
-
     # Active filter descriptor
     is_filtered = (
         selected_region != "All Regions"
@@ -518,39 +487,45 @@ def render_analytics() -> None:
     ):
         result.summary_df = None
 
-    # Resolve period-specific standardized summary table and KPI table with caching
-    summary_cache_key = f"_summary_{population}_{selected_period}"
-    if summary_cache_key in st.session_state:
-        period_summary_df = st.session_state[summary_cache_key]
-    else:
-        if selected_period == (result.period_mode or "SEM").upper() and result.summary_df is not None:
-            period_summary_df = result.summary_df
-        else:
-            period_summary_df = build_export_summary(
-                cleaned_register=cleaned_reg,
-                cleaned_kplhiv=cleaned_kp,
-                population=population,
-                period_mode=selected_period,
-                precomputed_analytics=getattr(result, "precomputed_analytics", None),
-            )
-        st.session_state[summary_cache_key] = period_summary_df
-
-    kpi_cache_key = f"_kpi_{population}_{selected_period}"
-    if kpi_cache_key in st.session_state:
-        period_kpi_df = st.session_state[kpi_cache_key]
-    else:
-        period_kpi_df = compute_kpi_demographic_summary(
-            cleaned_reg,
-            population=population,
-            period_mode=selected_period,
-        )
-        st.session_state[kpi_cache_key] = period_kpi_df
+    # Resolve period-specific standardized summary table and KPI table with content-aware caching
+    period_summary_df = get_cached_period_summary(result, selected_period)
+    period_kpi_df = get_cached_period_kpi(result, selected_period)
 
     summary_df = period_summary_df
-    filtered_summary = _filter_df_by_geo(summary_df)
-    filtered_reg = _filter_df_by_geo(cleaned_reg)
-    filtered_kp = _filter_df_by_geo(cleaned_kp)
-    filtered_kpi = _filter_df_by_geo(period_kpi_df)
+    filtered_summary = filter_df_by_geo(
+        summary_df, selected_region, selected_county, selected_sr, selected_typology
+    )
+    filtered_kpi = filter_df_by_geo(
+        period_kpi_df, selected_region, selected_county, selected_sr, selected_typology
+    )
+    filtered_reg, filtered_kp = get_cached_filtered_frames(
+        result, selected_region, selected_county, selected_sr, selected_typology
+    )
+
+    # Cache extracted cascades for (dataset fingerprint, period, filters) so revisit & focus switches are instant
+    _cascade_fp = result_fingerprint(result)
+    _cascade_key = (
+        f"_cascades_{_cascade_fp}_{population}_{selected_period}_"
+        f"{selected_region}_{selected_county}_{selected_sr}_{selected_typology}"
+    )
+    if _cascade_key not in st.session_state:
+        _casc_keys = [k for k in st.session_state if str(k).startswith("_cascades_")]
+        if len(_casc_keys) >= 12:
+            for _old_k in _casc_keys[:-11]:
+                del st.session_state[_old_k]
+        st.session_state[_cascade_key] = {
+            "hts": extract_hts_cascade(summary_df=filtered_summary, period_mode=selected_period, reg_df=filtered_reg),
+            "prep": extract_prep_cascade(filtered_summary, filtered_reg, selected_period),
+            "art": extract_art_cascade(filtered_summary, filtered_kp, selected_period),
+            "clin": extract_clinical_cascade(filtered_summary, selected_period),
+            "comm": extract_commodities(filtered_summary, filtered_reg, population, selected_period),
+            "pyramid": (
+                extract_demographic_pyramid(filtered_reg, population, summary_df=filtered_summary)
+                if is_filtered
+                else disp.get("demographic_pyramid", {})
+            ),
+        }
+    _cached_cascades = st.session_state[_cascade_key]
 
     # =========================================================================
     # MODULE B: HIV TESTING SERVICES (HTS) CASCADE
@@ -563,7 +538,7 @@ def render_analytics() -> None:
             st.caption("Cascade of clients tested, test results (negative vs positive), and documented linkage to ART.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
 
-            hts_data = extract_hts_cascade(summary_df=filtered_summary, period_mode=selected_period, reg_df=filtered_reg)
+            hts_data = _cached_cascades["hts"]
 
             col1, col2, col3, col4 = st.columns(4)
 
@@ -696,7 +671,7 @@ def render_analytics() -> None:
             st.subheader(f"2. Pre-Exposure Prophylaxis (PrEP) Cascade — {population}{filter_label}")
             st.caption("Active client status, new initiations, refills, restarts, regimen switches, and discontinuations.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
-            prep_data = extract_prep_cascade(filtered_summary, filtered_reg, selected_period)
+            prep_data = _cached_cascades["prep"]
 
             p1, p2, p3, p4, p5, p6 = st.columns(6)
             p_act = prep_data.get("Active on PrEP", prep_data.get("Screened", 0))
@@ -756,7 +731,7 @@ def render_analytics() -> None:
             st.subheader(f"3. Antiretroviral Therapy (ART) & Viral Suppression (95-95-95) — {population}{filter_label}")
             st.caption("Clinical cascade for Known Positive clients active on care and viral load suppression.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
-            art_data = extract_art_cascade(filtered_summary, filtered_kp, selected_period)
+            art_data = _cached_cascades["art"]
 
             a1, a2, a3, a4 = st.columns(4)
             kpl = art_data.get("Active KPLHIV", 0)
@@ -807,7 +782,7 @@ def render_analytics() -> None:
             st.subheader(f"4. Clinical Services Management (STI / TB) — {population}{filter_label}")
             st.caption("Routine screening, syndromic management, and treatment completion rates.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
-            clin_data = extract_clinical_cascade(filtered_summary, selected_period)
+            clin_data = _cached_cascades["clin"]
 
             cl1, cl2, cl3, cl4 = st.columns(4)
             sti_s = clin_data.get("STI Screened", 0)
@@ -868,7 +843,7 @@ def render_analytics() -> None:
             st.subheader(f"5. Commodities Distribution & Harm Reduction — {population}{filter_label}")
             st.caption("Quantities of male condoms, lubricants, peer education contacts, and needle/syringe units (PWID).")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
-            comm_data = extract_commodities(filtered_summary, filtered_reg, population, selected_period)
+            comm_data = _cached_cascades["comm"]
 
             if comm_data and any(v > 0 for v in comm_data.values()):
                 comm_cols = st.columns(len(comm_data))
@@ -907,10 +882,7 @@ def render_analytics() -> None:
             st.caption("Visual population distribution conforming strictly to typology demographic reporting rules.")
             st.markdown(_badges_html(population, period_mode, filter_tags), unsafe_allow_html=True)
 
-            if is_filtered:
-                pyramid_data = extract_demographic_pyramid(filtered_reg, population, summary_df=filtered_summary)
-            else:
-                pyramid_data = disp.get("demographic_pyramid", {})
+            pyramid_data = _cached_cascades["pyramid"]
 
             if pyramid_data:
                 age_groups = pyramid_data.get("age_groups", ["Below 15", "15–19", "20–24", "25+"])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from core.compat import CompatSwitches
@@ -32,19 +33,18 @@ def assign_age_groups(
         return pd.Series(default_missing, index=df.index)
 
     ages = pd.to_numeric(df[age_col], errors="coerce")
-
-    def classify_age(x: float) -> str:
-        if pd.isna(x):
-            return "Below 15" if compat.legacy_missing_age_below_15 else "Unknown"
-        if 15 <= x <= 19:
-            return "15-19"
-        if 20 <= x <= 24:
-            return "20-24"
-        if x >= 25:
-            return "25+"
-        return "Below 15"
-
-    return ages.apply(classify_age)
+    missing_label = "Below 15" if compat.legacy_missing_age_below_15 else "Unknown"
+    result = np.select(
+        [
+            ages.isna(),
+            (ages >= 15) & (ages <= 19),
+            (ages >= 20) & (ages <= 24),
+            ages >= 25,
+        ],
+        [missing_label, "15-19", "20-24", "25+"],
+        default="Below 15",
+    )
+    return pd.Series(result, index=df.index)
 
 
 def compute_age_group_counts(
@@ -100,26 +100,51 @@ def compute_kpi_demographic_summary(
     if compat is None:
         compat = CompatSwitches()
 
-    kvp = df.copy()
+    # Determine indicators based on period_mode
+    mode_upper = period_mode.upper()
+    if mode_upper in ["Q1", "Q2"]:
+        p_sfx = f"_{mode_upper.lower()}"
+        def_pkg_col = f"definedpackage{p_sfx}"
+        hts_col = f"hts{p_sfx}"
+        prep_col = f"prep{p_sfx}"
+    else:
+        def_pkg_col = "definedpackage_sem"
+        hts_col = "hts_sem_any" if "hts_sem_any" in df.columns else "hts_sem"
+        prep_col = "prep_sem"
 
-    # Ensure age numeric and assign age groups
-    ages = pd.to_numeric(kvp.get("age", pd.Series(dtype=float)), errors="coerce")
+    indicator_map = {
+        def_pkg_col: "DEFINED PACKAGE",
+        hts_col: "HTS",
+        prep_col: "PREP",
+    }
 
-    def classify_age(x: float) -> str:
-        if pd.isna(x):
-            return "Unknown"
-        if 15 <= x <= 19:
-            return "15-19"
-        if 20 <= x <= 24:
-            return "20-24"
-        if x >= 25:
-            return "25+"
-        return "Below 15"
+    sex_col = "sex_m_f_" if "sex_m_f_" in df.columns else "sex"
+    group_cols = ["sr_name", "region", "county"]
 
-    kvp["age_group"] = ages.apply(classify_age)
+    # Slice only the ~8 needed columns instead of copying all 340+ register columns
+    needed_cols = [
+        c
+        for c in ("age", sex_col, *group_cols, def_pkg_col, hts_col, prep_col)
+        if c in df.columns
+    ]
+    kvp = pd.DataFrame(index=df.index)
+    for c in needed_cols:
+        kvp[c] = df[c]
+
+    # Vectorized age group classification
+    ages = pd.to_numeric(kvp["age"], errors="coerce") if "age" in kvp.columns else pd.Series(np.nan, index=df.index)
+    kvp["age_group"] = np.select(
+        [
+            ages.isna(),
+            (ages >= 15) & (ages <= 19),
+            (ages >= 20) & (ages <= 24),
+            ages >= 25,
+        ],
+        ["Unknown", "15-19", "20-24", "25+"],
+        default="Below 15",
+    )
 
     # Standardize sex values per cell 84
-    sex_col = "sex_m_f_" if "sex_m_f_" in kvp.columns else "sex"
     if sex_col in kvp.columns:
         sex_clean = (
             kvp[sex_col]
@@ -136,50 +161,35 @@ def compute_kpi_demographic_summary(
             index=kvp.index,
         )
 
-    kvp["sex_group"] = sex_clean
-    kvp["age_sex_group"] = kvp["age_group"].astype(str) + "_" + kvp["sex_group"].astype(str)
+    kvp["age_sex_group"] = kvp["age_group"].astype(str) + "_" + sex_clean.astype(str)
 
-    # Determine indicators based on period_mode
-    mode_upper = period_mode.upper()
-    if mode_upper in ["Q1", "Q2"]:
-        p_sfx = f"_{mode_upper.lower()}"
-        def_pkg_col = f"definedpackage{p_sfx}"
-        hts_col = f"hts{p_sfx}"
-        prep_col = f"prep{p_sfx}"
-    else:
-        def_pkg_col = "definedpackage_sem"
-        hts_col = "hts_sem_any" if "hts_sem_any" in kvp.columns else "hts_sem"
-        prep_col = "prep_sem"
-
-    indicator_map = {
-        def_pkg_col: "DEFINED PACKAGE",
-        hts_col: "HTS",
-        prep_col: "PREP",
-    }
-
-    group_cols = ["sr_name", "region", "county"]
     for col in group_cols:
         if col in kvp.columns:
             kvp[col] = kvp[col].astype(str).str.strip().str.upper()
         else:
             kvp[col] = "(MISSING)"
 
-    # Resolve typology-specific age x sex column ordering
-    age_sex_order = get_typology_age_sex_labels(population)
-
-    block_tables = []
-    for ind_col, block_name in indicator_map.items():
+    for ind_col in indicator_map:
         if ind_col not in kvp.columns:
             kvp[ind_col] = 0
 
-        block = kvp.pivot_table(
-            index=group_cols,
-            columns="age_sex_group",
-            values=ind_col,
-            aggfunc="sum",
-            fill_value=0,
-        )
-        block = block.reindex(columns=age_sex_order, fill_value=0)
+    # Resolve typology-specific age x sex column ordering
+    age_sex_order = get_typology_age_sex_labels(population)
+
+    # Single groupby across all 3 indicator columns, then unstack by age_sex_group
+    ind_cols = list(indicator_map.keys())
+    grouped = (
+        kvp.groupby([*group_cols, "age_sex_group"], sort=True, observed=True)[ind_cols]
+        .sum()
+        .unstack(fill_value=0)
+    )
+
+    block_tables = []
+    for ind_col, block_name in indicator_map.items():
+        if ind_col in grouped.columns.get_level_values(0):
+            block = grouped[ind_col].reindex(columns=age_sex_order, fill_value=0)
+        else:
+            block = pd.DataFrame(0, index=grouped.index, columns=age_sex_order)
         block.columns = [f"{block_name}_{ag}" for ag in block.columns]
         block[f"{block_name}_Total"] = block.sum(axis=1)
         block_tables.append(block)

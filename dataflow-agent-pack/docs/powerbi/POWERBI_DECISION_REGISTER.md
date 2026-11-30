@@ -1,0 +1,13 @@
+# DataFlow–Power BI Decision Register
+
+Includes all 44 Product Owner decisions (`PB-01`..`PB-44`) plus Stage Zero architecture refinements (`PB-45`..`PB-50`).
+
+| ID | Decision | Rationale | Status | Reference |
+|---|---|---|---|---|
+| PB-01..PB-44 | Core integration requirements (Desktop-first, Latest/Historical, SEM-only KVP, AGYW semester, independent KVP/AGYW, validation, locking, rollback, history, targets, OneDrive local-first). | Approved by Product Owner in Master Engineering Prompt §16. | **Approved** | Master Prompt §16 |
+| PB-45 | **Two separate targets workbooks:** `KVP_Targets.xlsx` (`kvp_tag`) and `AGYW_Targets.xlsx` (`AGYW TAG`), with separate templates under `PowerBI/Targets/Templates/`. | Matches `KPI DASHBOARD.pbix` (`KVP TARGETS`, `AGYW TARGETS`) and `reference/TARGETS KVP.xlsx` + `TARGETS AGYW.xlsx` without schema redesign. | **Approved (Stage 0 Review)** | `POWERBI_DATA_CONTRACTS.md` |
+| PB-46 | **Independent publication manifests:** `KVP_manifest.json` and `AGYW_manifest.json` instead of a single shared `publication_metadata.json`. | Eliminates write races when KVP and AGYW publish concurrently. | **Approved (Stage 0 Review)** | `POWERBI_INTEGRATION_ARCHITECTURE.md` |
+| PB-47 | **Crash-safe append-only journal:** Explicit states (`STAGING`, `VALIDATED`, `ARCHIVING_PREVIOUS`, `REPLACING_LATEST`, `VERIFYING_LATEST`, `COMPLETED`, `ROLLING_BACK`) + startup recovery. | Windows multi-file replacement is not atomic; journal enables recovery after crashes or Windows restarts. | **Approved (Stage 0 Review)** | `POWERBI_PUBLICATION_WORKFLOW.md` |
+| PB-48 | **OneDrive Shell Property Store verification:** Use `System.StorageProviderState` + `OneDrive.exe` + sync-root check rather than `CfGetPlaceholderStateFromAttributeTag` or file existence alone. | Experimentally verified on target Windows host; honestly reports `Pending`/`Synced`/`Failed`/`Unknown`. | **Approved (Stage 0 Review)** | `POWERBI_ONEDRIVE_SYNC.md` |
+| PB-49 | **Runtime baseline:** Python `3.14.7` (`.venv`) for local execution (`pyproject.toml` `>=3.11`), plus `requirements-dev.txt` (`pytest`, `ruff`, `hypothesis`) installed in `.venv` for CI/local QA. | Verified `run_launcher.bat` uses `.venv` (Python 3.14.7) and `.venv` currently lacks `ruff`/`hypothesis`. | **Approved (Stage 0 Review)** | `POWERBI_IMPLEMENTATION_ROADMAP.md` |
+| PB-50 | **PBIX M-query & `TARGETS AGYW.xlsx` `Sheet1` verification:** Must be resolved before Phase 4/7 acceptance; `Sheet1` (`SIAYA / MIK`) must not be silently discarded. | `DataModel` is Xpress9-compressed; `Sheet1` contains a distinct non-duplicate county row. | **Open Verification** | `POWERBI_DATA_CONTRACTS.md` |

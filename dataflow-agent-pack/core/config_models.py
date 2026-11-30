@@ -90,6 +90,17 @@ class VocabularyConfig(BaseModel):
     case_variants: dict[str, str] = Field(default_factory=dict)
 
 
+class PowerBISettings(BaseModel):
+    """Configuration for Power BI Desktop local publication and OneDrive sync."""
+
+    output_subdir: str = "PowerBI"
+    historical_retention_count: int = Field(default=10, ge=1, le=500)
+    stale_lock_seconds: int = Field(default=300, ge=10, le=86400)
+    onedrive_override_path: str | None = None
+    onedrive_sync_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    onedrive_poll_interval_seconds: float = Field(default=1.0, ge=0.1, le=30.0)
+
+
 class SettingsConfig(BaseModel):
     """Global system execution settings."""
 
@@ -101,6 +112,7 @@ class SettingsConfig(BaseModel):
     temp_dir: str = "runtime/temporary"
     export_dir: str = "runtime/exports"
     log_dir: str = "runtime/logs"
+    powerbi: PowerBISettings = Field(default_factory=PowerBISettings)
 
 
 class CompatConfig(BaseModel):

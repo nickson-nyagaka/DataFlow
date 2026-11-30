@@ -175,6 +175,13 @@ def reset_session() -> None:
     if st.session_state.get("override_manager") is not None:
         st.session_state["override_manager"].clear()
 
+    try:
+        from ui.period_cache import clear_period_caches
+
+        clear_period_caches()
+    except (ImportError, AttributeError):
+        pass
+
 
 def get_current_workflow_stage() -> WorkflowStage:
     """Returns the active WorkflowStage enum."""
