@@ -62,17 +62,29 @@ def apply_identifier_masking(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
 def xml_escape(val: Any) -> str:
     """Sanitizes text for safe inclusion in OpenXML inlineStr elements."""
+    s = str(val)
+    if (
+        "&" not in s
+        and "<" not in s
+        and ">" not in s
+        and '"' not in s
+        and "'" not in s
+        and not _CTRL_CHAR_RE.search(s)
+    ):
+        return s
     s = (
-        str(val)
-        .replace("&", "&amp;")
+        s.replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace('"', "&quot;")
         .replace("'", "&apos;")
     )
-    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
+    return _CTRL_CHAR_RE.sub("", s)
 
 
 def generate_sheet_xml_rows(
@@ -105,50 +117,90 @@ def generate_sheet_xml_rows(
     batch: list[str] = []
     batch_size = 2000
 
+    type_ = type
+    str_t = str
+    int_t = int
+    float_t = float
+    bool_t = bool
+    np_int = np.integer
+    np_float = np.floating
+    ts_types = (pd.Timestamp, datetime.date, datetime.datetime)
+    skip_strs = {"", "nan", "None", "NaT"}
+    ctrl_re = _CTRL_CHAR_RE
+    col_count = len(cols)
+    col_range = range(col_count)
+
     for r_idx, row in enumerate(data.itertuples(index=False, name=None), start=2):
-        row_parts = [f'<row r="{r_idx}">']
-        for c_idx, val in enumerate(row):
+        r_str = str_t(r_idx)
+        row_parts = [f'<row r="{r_str}">']
+        append_part = row_parts.append
+        for c_idx in col_range:
+            val = row[c_idx]
             if val is None or val == "":
                 continue
             kind = col_kinds[c_idx]
             col_let = col_letters[c_idx]
 
             if kind == 0:
-                row_parts.append(f'<c r="{col_let}{r_idx}" t="n"><v>{val}</v></c>')
+                append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
             elif kind == 1:
-                if val != val:  # NaN
+                if val != val:
                     continue
-                if isinstance(val, (int, float)) and val.is_integer():
-                    row_parts.append(f'<c r="{col_let}{r_idx}" t="n"><v>{int(val)}</v></c>')
+                if isinstance(val, (int_t, float_t)) and val.is_integer():
+                    append_part(f'<c r="{col_let}{r_str}" t="n"><v>{int_t(val)}</v></c>')
                 else:
-                    row_parts.append(f'<c r="{col_let}{r_idx}" t="n"><v>{val}</v></c>')
+                    append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
             elif kind == 2:
-                row_parts.append(f'<c r="{col_let}{r_idx}" t="b"><v>{1 if val else 0}</v></c>')
+                append_part(f'<c r="{col_let}{r_str}" t="b"><v>{1 if val else 0}</v></c>')
             else:
-                if isinstance(val, (int, np.integer)):
-                    row_parts.append(f'<c r="{col_let}{r_idx}" t="n"><v>{val}</v></c>')
-                elif isinstance(val, (float, np.floating)):
+                vt = type_(val)
+                if vt is str_t:
+                    s = val.strip()
+                    if s in skip_strs:
+                        continue
+                    if (
+                        "&" in s
+                        or "<" in s
+                        or ">" in s
+                        or '"' in s
+                        or "'" in s
+                        or ctrl_re.search(s)
+                    ):
+                        s = xml_escape(s)
+                    append_part(f'<c r="{col_let}{r_str}" t="inlineStr"><is><t>{s}</t></is></c>')
+                elif vt is int_t:
+                    append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                elif vt is float_t:
                     if val != val:
                         continue
                     if val.is_integer():
-                        row_parts.append(f'<c r="{col_let}{r_idx}" t="n"><v>{int(val)}</v></c>')
+                        append_part(f'<c r="{col_let}{r_str}" t="n"><v>{int_t(val)}</v></c>')
                     else:
-                        row_parts.append(f'<c r="{col_let}{r_idx}" t="n"><v>{val}</v></c>')
-                elif isinstance(val, bool):
-                    row_parts.append(f'<c r="{col_let}{r_idx}" t="b"><v>{1 if val else 0}</v></c>')
-                elif isinstance(val, (pd.Timestamp, datetime.date, datetime.datetime)):
-                    s = val.isoformat() if hasattr(val, "isoformat") else str(val)
+                        append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                elif vt is bool_t:
+                    append_part(f'<c r="{col_let}{r_str}" t="b"><v>{1 if val else 0}</v></c>')
+                elif isinstance(val, np_int):
+                    append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                elif isinstance(val, np_float):
+                    if val != val:
+                        continue
+                    if val.is_integer():
+                        append_part(f'<c r="{col_let}{r_str}" t="n"><v>{int_t(val)}</v></c>')
+                    else:
+                        append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                elif isinstance(val, ts_types):
+                    s = val.isoformat() if hasattr(val, "isoformat") else str_t(val)
                     if "T00:00:00" in s:
                         s = s.split("T")[0]
-                    row_parts.append(f'<c r="{col_let}{r_idx}" t="inlineStr"><is><t>{s}</t></is></c>')
+                    append_part(f'<c r="{col_let}{r_str}" t="inlineStr"><is><t>{s}</t></is></c>')
                 else:
-                    s = str(val).strip()
-                    if not s or s in ("nan", "None", "NaT"):
+                    s = str_t(val).strip()
+                    if s in skip_strs:
                         continue
                     s_esc = xml_escape(s)
-                    row_parts.append(f'<c r="{col_let}{r_idx}" t="inlineStr"><is><t>{s_esc}</t></is></c>')
+                    append_part(f'<c r="{col_let}{r_str}" t="inlineStr"><is><t>{s_esc}</t></is></c>')
 
-        row_parts.append("</row>")
+        append_part("</row>")
         batch.append("".join(row_parts))
 
         if len(batch) >= batch_size:
@@ -201,18 +253,21 @@ def inject_sheet_xml_bytes(
             orig_sheet_xml = dim_pattern.sub(new_dim, orig_sheet_xml, count=1)
             pos = orig_sheet_xml.find(b"</sheetData>")
 
-        new_sheet_xml = orig_sheet_xml[:pos] + xml_rows_bytes + orig_sheet_xml[pos:]
-
-        temp_buf = io.BytesIO()
-        with zipfile.ZipFile(temp_buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
             for item in zin.infolist():
                 if item.filename == target_file:
-                    zout.writestr(item, new_sheet_xml)
+                    zinfo = zipfile.ZipInfo(item.filename)
+                    zinfo.compress_type = zipfile.ZIP_DEFLATED
+                    with zout.open(zinfo, "w") as fout:
+                        fout.write(orig_sheet_xml[:pos])
+                        fout.write(xml_rows_bytes)
+                        fout.write(orig_sheet_xml[pos:])
                 else:
                     zout.writestr(item, zin.read(item.filename))
 
-    with open(path, "wb") as f:
-        f.write(temp_buf.getvalue())
+    import os
+    os.replace(tmp_path, path)
 
 
 def export_dataframe_sheet(
@@ -231,7 +286,7 @@ def export_dataframe_sheet(
     if config is None:
         config = get_template_manager()
 
-    data = apply_identifier_masking(df) if mask_identifiers else df.copy()
+    data = df if header_only else (apply_identifier_masking(df) if mask_identifiers else df.copy())
 
     header_font = Font(name=config.fonts.header, size=config.fonts.size, bold=True)
     thin_side = Side(style="thin", color="000000")

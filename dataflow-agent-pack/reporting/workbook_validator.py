@@ -235,8 +235,11 @@ def validate_summary_workbook(
     # Read values for independent verification if reference_df or sheet data exists
     last_data_row = total_row - 1
     has_data = last_data_row >= 3
+    key_col_count = (
+        4 if "key_vulnerable_population_type" in layout.all_columns[:5] else 3
+    )
 
-    for c in range(4, total_cols + 1):
+    for c in range(key_col_count + 1, total_cols + 1):
         col_letter = get_column_letter(c)
         tot_cell = ws.cell(row=total_row, column=c)
         val = str(tot_cell.value).strip()

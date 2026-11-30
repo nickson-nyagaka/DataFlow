@@ -91,11 +91,12 @@ if active_module is None:
                     - Full Global Fund Kenya KP register parsing.
                     - Clinical encounter validation & KPLHIV cascades.
                     - Quarterly (Q1/Q2) and Semi-Annual (SEM) reporting cycles.
-                    - Comprehensive 48-indicator analytical engine.
+                    - Individual typology OR 5-dataset Multi-Typology Consolidation.
                     """
                 )
                 if st.button("Launch Key Populations Module ➡️", type="primary", use_container_width=True, key="btn_launch_kp"):
                     st.session_state["active_module"] = "KP"
+                    st.session_state["kp_processing_mode"] = None
                     st.rerun()
 
         with col2:

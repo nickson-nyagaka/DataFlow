@@ -103,7 +103,14 @@ class ExcelTemplateConfig:
         pop = population.strip().upper()
         mode = period_mode.strip().upper()
 
-        if mode == "Q1":
+        if pop == "CONSOLIDATED":
+            if mode == "Q1":
+                layout_key = "q1_consolidated"
+            elif mode == "Q2":
+                layout_key = "q2_consolidated"
+            else:
+                layout_key = "semester_consolidated"
+        elif mode == "Q1":
             layout_key = "q1_pwid" if pop == "PWID" else "q1_standard"
         elif mode == "Q2":
             layout_key = "q2_pwid" if pop == "PWID" else "q2_standard"
@@ -117,6 +124,8 @@ class ExcelTemplateConfig:
         pop = population.strip().upper()
         mode = period_mode.strip().upper()
 
+        if pop == "CONSOLIDATED":
+            return "CONSOLIDATED_Summary"
         if pop == "PWID":
             return "PWID_Summary"
         if mode in ("Q1", "Q2"):

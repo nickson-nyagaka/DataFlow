@@ -421,7 +421,7 @@ def extract_commodities(
         "Lubricants Distributed": lubes,
         "Peer Education Reached": peer_ed,
     }
-    if population.strip().upper() == "PWID":
+    if population.strip().upper() in ("PWID", "CONSOLIDATED"):
         comm["Needles & Syringes"] = total_nsp
 
     return comm
@@ -465,6 +465,26 @@ def style_table_with_total_row(df: pd.DataFrame):
         return [""] * len(row)
 
     return df.style.apply(_highlight_total, axis=1)
+
+
+def append_typology_total_row(df: pd.DataFrame) -> pd.DataFrame:
+    """Appends a TOTAL row to the consolidated typology breakdown table, recomputing coverage percentages."""
+    if df is None or df.empty:
+        return df
+
+    label_col = "Typology" if "Typology" in df.columns else None
+    res = append_total_row(df, label_col=label_col)
+    last_idx = res.index[-1]
+    coh = float(res.at[last_idx, "Cohort"]) if "Cohort" in res.columns else 0.0
+    if "DP Coverage (%)" in res.columns and "Defined Package" in res.columns:
+        res.at[last_idx, "DP Coverage (%)"] = (
+            round(float(res.at[last_idx, "Defined Package"]) / coh * 100, 1) if coh > 0 else 0.0
+        )
+    if "HTS Coverage (%)" in res.columns and "HTS Tested" in res.columns:
+        res.at[last_idx, "HTS Coverage (%)"] = (
+            round(float(res.at[last_idx, "HTS Tested"]) / coh * 100, 1) if coh > 0 else 0.0
+        )
+    return res
 
 
 def extract_demographic_pyramid(
@@ -663,23 +683,47 @@ def compute_display_analytics(
 
     # 9. Geography Summary Table
     geo_summary = []
+    has_typology_col = "key_vulnerable_population_type" in summary_df.columns
     geo_cols = ["county", "sr_name", "region"]
+    typology_map: dict[str, dict[str, Any]] = {}
     if set(geo_cols).issubset(summary_df.columns):
         for _, row in summary_df.iterrows():
             if is_sem:
-                hts_val = int(row.get("HTS_SEM_ANY", 0) or row.get("HTS_SEM", 0) or row.get("HTSQ1", 0))
-                dp_val = int(row.get("DefinedPackage_SEM", 0) or row.get("DefinedPackage_Q1", 0))
-                prep_val = int(row.get("PREP_SEM", 0) or row.get("PREP_Q1", 0))
+                hts_val = int(
+                    row["HTS_SEM_ANY"]
+                    if "HTS_SEM_ANY" in row
+                    else (row["HTS_SEM"] if "HTS_SEM" in row else row.get("HTSQ1", 0))
+                )
+                dp_val = int(
+                    row["DefinedPackage_SEM"]
+                    if "DefinedPackage_SEM" in row
+                    else row.get("DefinedPackage_Q1", 0)
+                )
+                prep_val = int(
+                    row["PREP_SEM"] if "PREP_SEM" in row else row.get("PREP_Q1", 0)
+                )
             elif period_mode.upper() == "Q2":
-                hts_val = int(row.get("HTSQ2", 0) or row.get("HTS_SEM", 0))
-                dp_val = int(row.get("DefinedPackage_Q2", 0) or row.get("DefinedPackage_SEM", 0))
-                prep_val = int(row.get("PREP_Q2", 0) or row.get("PREP_SEM", 0))
+                hts_val = int(row["HTSQ2"] if "HTSQ2" in row else row.get("HTS_SEM", 0))
+                dp_val = int(
+                    row["DefinedPackage_Q2"]
+                    if "DefinedPackage_Q2" in row
+                    else row.get("DefinedPackage_SEM", 0)
+                )
+                prep_val = int(
+                    row["PREP_Q2"] if "PREP_Q2" in row else row.get("PREP_SEM", 0)
+                )
             else:  # Q1
-                hts_val = int(row.get("HTSQ1", 0) or row.get("HTS_SEM", 0))
-                dp_val = int(row.get("DefinedPackage_Q1", 0) or row.get("DefinedPackage_SEM", 0))
-                prep_val = int(row.get("PREP_Q1", 0) or row.get("PREP_SEM", 0))
+                hts_val = int(row["HTSQ1"] if "HTSQ1" in row else row.get("HTS_SEM", 0))
+                dp_val = int(
+                    row["DefinedPackage_Q1"]
+                    if "DefinedPackage_Q1" in row
+                    else row.get("DefinedPackage_SEM", 0)
+                )
+                prep_val = int(
+                    row["PREP_Q1"] if "PREP_Q1" in row else row.get("PREP_SEM", 0)
+                )
 
-            geo_summary.append({
+            row_entry: dict[str, Any] = {
                 "County": str(row.get("county", "")),
                 "SR Name": str(row.get("sr_name", "")),
                 "Region": str(row.get("region", "")),
@@ -689,7 +733,48 @@ def compute_display_analytics(
                 "PrEP Active": prep_val,
                 "Active KPLHIV": int(row.get("Total_KPLHIV", 0)),
                 "Suppressed": int(row.get("Suppressed", 0)),
-            })
+            }
+            if has_typology_col:
+                typ_name = str(row.get("key_vulnerable_population_type", "")).strip().upper() or "UNKNOWN"
+                row_entry["Typology"] = typ_name
+                tb = typology_map.setdefault(
+                    typ_name,
+                    {
+                        "Typology": typ_name,
+                        "Cohort": 0,
+                        "Defined Package": 0,
+                        "HTS Tested": 0,
+                        "PrEP Active": 0,
+                        "Active KPLHIV": 0,
+                        "Suppressed": 0,
+                        "Condoms Distributed": 0,
+                        "Needles & Syringes": 0,
+                    },
+                )
+                tb["Cohort"] += row_entry["Cohort"]
+                tb["Defined Package"] += dp_val
+                tb["HTS Tested"] += hts_val
+                tb["PrEP Active"] += prep_val
+                tb["Active KPLHIV"] += row_entry["Active KPLHIV"]
+                tb["Suppressed"] += row_entry["Suppressed"]
+                if is_sem:
+                    tb["Condoms Distributed"] += int(row.get("total_condoms_SEM", 0))
+                    tb["Needles & Syringes"] += int(row.get("total_nsp_SEM", 0))
+                elif period_mode.upper() == "Q2":
+                    tb["Condoms Distributed"] += int(row.get("total_condoms_Q2", 0))
+                    tb["Needles & Syringes"] += int(row.get("total_nsp_Q2", 0))
+                else:
+                    tb["Condoms Distributed"] += int(row.get("total_condoms_Q1", 0))
+                    tb["Needles & Syringes"] += int(row.get("total_nsp_Q1", 0))
+
+            geo_summary.append(row_entry)
+
+    typology_breakdown = []
+    for tb in sorted(typology_map.values(), key=lambda x: x["Cohort"], reverse=True):
+        coh = tb["Cohort"]
+        tb["DP Coverage (%)"] = round((tb["Defined Package"] / coh * 100), 1) if coh > 0 else 0.0
+        tb["HTS Coverage (%)"] = round((tb["HTS Tested"] / coh * 100), 1) if coh > 0 else 0.0
+        typology_breakdown.append(tb)
 
     geo_breakdown = (
         summary_df[geo_cols].drop_duplicates().rename(
@@ -706,7 +791,7 @@ def compute_display_analytics(
         "Lubricants Distributed": lubes_distributed,
         "Peer Education Reached": peer_education,
     }
-    if population.upper() == "PWID":
+    if population.upper() in ("PWID", "CONSOLIDATED"):
         commodities["Needles & Syringes"] = total_nsp
 
     # 10. Performance Scorecard against approved Global Fund / Kenya 95-95-95 targets
@@ -979,4 +1064,5 @@ def compute_display_analytics(
         "management_alerts": management_alerts,
         "demographic_pyramid": demographic_pyramid,
         "geography_matrix": geography_matrix,
+        "typology_breakdown": typology_breakdown,
     }

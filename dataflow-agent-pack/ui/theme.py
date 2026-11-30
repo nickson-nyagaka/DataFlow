@@ -1646,17 +1646,19 @@ def inject_krcs_logo() -> None:
     display: none !important;
 }}
 
-/* 2. KRCS Top Navbar Brand Container */
+/* 2. KRCS Top Navbar Brand Container (Always visible at Left of Top Navbar) */
 .krcs-navbar-brand {{
     position: fixed;
     top: 0;
-    right: 4.5rem;
+    left: 1.5rem;
+    right: auto;
     height: var(--header-height, 3.75rem);
     display: flex;
     align-items: center;
-    z-index: 999990;
+    z-index: 999992;
     pointer-events: none;
     color: var(--text-color, inherit);
+    transition: left 0.3s ease;
 }}
 
 /* Ensure responsiveness to Streamlit dark theme settings */
@@ -1675,11 +1677,91 @@ def inject_krcs_logo() -> None:
     shape-rendering: geometricPrecision;
 }}
 </style>
-<div class="krcs-navbar-brand">
+<div class="krcs-navbar-brand" id="krcs-navbar-brand">
     {svg_markup}
 </div>
 """
     st.markdown(payload, unsafe_allow_html=True)
+
+    # Inject the sidebar-aware logo positioning script via a zero-height component.
+    # st.markdown drops <script> tags; st.components.v1.html() runs JS inside an iframe
+    # that shares the same origin, so window.parent.document reaches the main app DOM.
+    import streamlit.components.v1 as _components
+    _components.html(
+        """
+<script>
+(function () {
+    'use strict';
+    var PARENT = window.parent.document;
+    var COLLAPSE_BTN = '[data-testid="stSidebarCollapseButton"]';
+    var EXPAND_BTN   = '[data-testid="stExpandSidebarButton"]';
+    var SIDEBAR_SEL  = '[data-testid="stSidebar"]';
+    var BRAND_ID     = 'krcs-navbar-brand';
+
+    function updateLogoPos() {
+        var brands = PARENT.querySelectorAll('.krcs-navbar-brand');
+        if (!brands.length) return;
+
+        // Deduplicate: inject_theme() can be called in both app.py and the active page.
+        // Keep only the first brand element and remove any duplicates.
+        for (var i = 1; i < brands.length; i++) {
+            brands[i].remove();
+        }
+        var brand = brands[0];
+
+        var sidebar     = PARENT.querySelector(SIDEBAR_SEL);
+        var collapseBtn = PARENT.querySelector(COLLAPSE_BTN);
+        var expandBtn   = PARENT.querySelector(EXPAND_BTN);
+
+        if (collapseBtn && sidebar) {
+            // Sidebar is EXPANDED — keep logo in the top-left of the sidebar
+            brand.style.left = '1.5rem';
+        } else if (expandBtn) {
+            // Sidebar is COLLAPSED — clear of the expand toggle button (~46px)
+            brand.style.left = '4.25rem';
+        } else {
+            brand.style.left = '1.5rem';
+        }
+        brand.style.transition = 'left 0.3s ease';
+    }
+
+    function init() {
+        var brand = PARENT.getElementById(BRAND_ID)
+                    || PARENT.querySelector('.krcs-navbar-brand');
+        if (!brand) { setTimeout(init, 150); return; }
+
+        updateLogoPos();
+
+        // Watch for sidebar toggle (attribute changes on stSidebar or body child changes)
+        var obs = new MutationObserver(function (mutations) {
+            var hit = mutations.some(function (m) {
+                return m.type === 'childList'
+                    || (m.type === 'attributes'
+                        && (m.attributeName === 'aria-expanded'
+                            || m.attributeName === 'style'
+                            || m.attributeName === 'class'));
+            });
+            if (hit) updateLogoPos();
+        });
+        obs.observe(PARENT.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['aria-expanded', 'style', 'class', 'data-testid']
+        });
+        window.parent.addEventListener('resize', updateLogoPos);
+    }
+
+    if (PARENT.readyState === 'loading') {
+        PARENT.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();
+</script>
+""",
+        height=0,
+    )
 
 
 def inject_theme(extra_css: str = "") -> None:

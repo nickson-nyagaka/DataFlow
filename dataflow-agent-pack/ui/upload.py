@@ -298,7 +298,57 @@ def render_upload() -> None:
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-    # 3. Parameters & File Ingestion Section
+    # 2b. KP Processing Mode Selection (Individual vs Multi-Typology Consolidation)
+    with _card_container("kp_mode_selector_card"):
+        st.markdown("#### 🧭 Select Key Population Processing Mode")
+        st.caption(
+            "Choose **Process Individual Dataset** for a single typology register, or "
+            "**Consolidate Multiple KP Datasets** to combine all five workbooks (FSW, MSM, PWID, TG, VP)."
+        )
+        cur_mode = st.session_state.get("kp_processing_mode")
+        m_col1, m_col2 = st.columns(2)
+        with m_col1:
+            ind_type = "primary" if cur_mode == "INDIVIDUAL" else "secondary"
+            if st.button(
+                "1️⃣ Process Individual Dataset",
+                type=ind_type,
+                use_container_width=True,
+                key="btn_kp_mode_individual",
+            ):
+                if cur_mode != "INDIVIDUAL":
+                    st.session_state["pipeline_result"] = None
+                    st.session_state["activity_logs"] = []
+                    st.session_state["stage_timings"] = {}
+                st.session_state["kp_processing_mode"] = "INDIVIDUAL"
+                st.rerun()
+            st.caption("Protected single-typology workflow (FSW, MSM, PWID, TG, or VP).")
+        with m_col2:
+            cons_type = "primary" if cur_mode == "CONSOLIDATED" else "secondary"
+            if st.button(
+                "2️⃣ Consolidate Multiple KP Datasets",
+                type=cons_type,
+                use_container_width=True,
+                key="btn_kp_mode_consolidated",
+            ):
+                if cur_mode != "CONSOLIDATED":
+                    st.session_state["pipeline_result"] = None
+                    st.session_state["activity_logs"] = []
+                    st.session_state["stage_timings"] = {}
+                st.session_state["kp_processing_mode"] = "CONSOLIDATED"
+                st.rerun()
+            st.caption("Combine all 5 KP workbooks (337-col Register + 72-col KPLHIV) via notebook methodology.")
+
+    if st.session_state.get("kp_processing_mode") is None:
+        st.info("👆 Select a processing mode above to continue.", icon="ℹ️")
+        st.markdown(footer_html(), unsafe_allow_html=True)
+        return
+
+    if st.session_state.get("kp_processing_mode") == "CONSOLIDATED":
+        _render_consolidated_upload_workflow()
+        st.markdown(footer_html(), unsafe_allow_html=True)
+        return
+
+    # 3. Parameters & File Ingestion Section (Individual Mode — Unchanged)
     with _card_container("config_card"):
         st.markdown('<span class="dfx-stepbadge">Step 1 of 2</span>', unsafe_allow_html=True)
         st.markdown("#### ⚙️ 1. Target Cohort Configuration & Parameters")
@@ -640,6 +690,130 @@ def render_upload() -> None:
 
     # Footer
     st.markdown(footer_html(), unsafe_allow_html=True)
+
+
+def _render_consolidated_upload_workflow() -> None:
+    """Renders the 5-dataset Multi-Typology KP Consolidation upload & structural gate."""
+    import pandas as pd
+    from core.consolidation import (
+        CONSOLIDATION_TYPOLOGIES,
+        validate_consolidation_workbooks,
+    )
+
+    uploads: dict[str, tuple[str, bytes]] = dict(
+        st.session_state.get("consolidated_uploads") or {}
+    )
+
+    with _card_container("consolidated_upload_card"):
+        st.markdown('<span class="dfx-stepbadge">Consolidated Mode • Step 1 of 2</span>', unsafe_allow_html=True)
+        st.markdown("#### 📚 Five-Typology Dataset Upload (FSW, MSM, PWID, TG, VP)")
+        st.caption(
+            "All five KP typology workbooks are required. Each workbook must contain a **337-column Register** "
+            "worksheet and a **72-column KPLHIV** worksheet matching the canonical KP template headers."
+        )
+
+        cols_top = st.columns(3)
+        cols_bot = st.columns(2)
+        slot_cols = {
+            "FSW": cols_top[0],
+            "MSM": cols_top[1],
+            "PWID": cols_top[2],
+            "TG": cols_bot[0],
+            "VP": cols_bot[1],
+        }
+
+        for typ in CONSOLIDATION_TYPOLOGIES:
+            with slot_cols[typ]:
+                uf = st.file_uploader(
+                    f"{typ} Workbook *",
+                    type=["xlsx", "xlsb", "xls", "xlsm"],
+                    key=f"cons_upload_{typ}",
+                    help=f"Upload the {typ} cohort register (.xlsx or .xlsb) with 337 Register & 72 KPLHIV columns.",
+                )
+                if uf is not None:
+                    uploads[typ] = (uf.name, uf.getvalue())
+                elif typ in uploads:
+                    st.caption(f"Loaded in session: `{uploads[typ][0]}`")
+
+        st.session_state["consolidated_uploads"] = uploads
+
+    missing_typs = [t for t in CONSOLIDATION_TYPOLOGIES if t not in uploads]
+    if missing_typs:
+        st.warning(
+            f"**All five workbooks are required before validation can complete.** "
+            f"Missing: **{', '.join(missing_typs)}**.",
+            icon="⚠️",
+        )
+        st.button(
+            "🚀 Proceed to Data Processing",
+            type="primary",
+            disabled=True,
+            use_container_width=True,
+            key="btn_proceed_cons_locked_missing",
+        )
+        return
+
+    with st.spinner("Validating all 5 KP workbooks (sheets, 337/72 column counts, headers, duplicates & cross-file alignment)..."):
+        val_report = validate_consolidation_workbooks(
+            {t: uploads[t] for t in CONSOLIDATION_TYPOLOGIES}
+        )
+    st.session_state["consolidated_validation_report"] = val_report
+
+    with _card_container("consolidated_validation_table_card"):
+        st.markdown("#### 🔍 Five-Dataset Structural Validation Results")
+        val_df = pd.DataFrame(val_report.validation_table_rows)
+        st.dataframe(val_df, use_container_width=True, hide_index=True)
+
+        if not val_report.all_passed:
+            st.error(
+                "**Consolidation Processing Locked:** One or more datasets failed structural validation. "
+                "Inspect the affected typology and worksheet details below.",
+                icon="❌",
+            )
+            for typ in CONSOLIDATION_TYPOLOGIES:
+                ds = val_report.datasets.get(typ)
+                if ds and not ds.passed:
+                    with st.expander(f"❌ {typ} — {ds.file_name} (Action Required)", expanded=True):
+                        for ws_res in (ds.register_result, ds.kplhiv_result):
+                            if ws_res.status == "FAIL":
+                                st.markdown(
+                                    f"- **Affected Worksheet:** `{ws_res.worksheet_kind}` (`{ws_res.sheet_name}`)\n"
+                                    f"- **Expected Structure:** {ws_res.expected_structure}\n"
+                                    f"- **Detected Structure:** {ws_res.detected_structure}\n"
+                                    f"- **Issues:** {'; '.join(ws_res.issues)}\n"
+                                    f"- **Corrective Action:** {ws_res.corrective_action}"
+                                )
+            for c_issue in val_report.cross_file_issues:
+                st.warning(f"**Cross-Workbook Compatibility:** {c_issue}", icon="⚠️")
+
+            st.button(
+                "🚀 Proceed to Data Processing",
+                type="primary",
+                disabled=True,
+                use_container_width=True,
+                key="btn_proceed_cons_locked_fail",
+            )
+            return
+
+    st.success(
+        "✅ **All 5 KP workbooks passed strict structural validation** (337-col Register & 72-col KPLHIV). "
+        "Ready to consolidate and process.",
+        icon="🎉",
+    )
+    st.session_state["population"] = "CONSOLIDATED"
+    st.session_state["period_mode"] = "SEM"
+    st.session_state["population_explicitly_selected"] = True
+    st.session_state["period_explicitly_selected"] = True
+    st.session_state["uploaded_file_name"] = "CONSOLIDATED_KP (FSW, MSM, PWID, TG, VP)"
+    advance_workflow_stage(WorkflowStage.UPLOADED)
+
+    if st.button(
+        "🚀 Proceed to Data Processing",
+        type="primary",
+        use_container_width=True,
+        key="btn_proceed_cons_unlocked",
+    ):
+        st.switch_page("ui/processing.py")
 
 
 render_upload()

@@ -43,10 +43,13 @@ from core.theme_tokens import (  # noqa: E402
     CHARCOAL_400,
     CHARCOAL_600,
     CHARCOAL_800,
+    CHART_LOLLIPOP_MARKER,
+    CHART_LOLLIPOP_STEM,
     GREEN_600,
     PROGRESS_GRADIENT_STOP,
     RED_600,
     ROSE_400,
+    WHITE,
 )
 
 CHART_PALETTE_12 = getattr(
@@ -78,37 +81,64 @@ _esc = escape_text
 
 
 def _timings_figure(timings: dict) -> go.Figure:
-    """Compact horizontal bar chart of stage execution times using Plotly 'krcs' template."""
+    """Compact lollipop chart of stage execution times using Plotly 'krcs' template."""
     stages = [str(k).title() for k in timings.keys()]
-    secs = list(timings.values())
-    colors = [CHART_PALETTE_12[i % len(CHART_PALETTE_12)] for i in range(len(stages))]
-    fig = go.Figure(
-        go.Bar(
-            y=stages,
-            x=secs,
-            orientation="h",
-            marker=dict(color=colors, cornerradius=4, line=dict(width=0)),
-            text=[f"{v:.3f}s" for v in secs],
-            textposition="outside",
-            cliponaxis=False,
-            hovertemplate="<b>%{y}</b><br>%{x:.3f}s<extra></extra>",
-        )
-    )
+    secs = [float(v) for v in timings.values()]
     import plotly.io as pio
+
     tpl = "krcs" if "krcs" in pio.templates else "plotly_white"
     is_dark = st.session_state.get("theme_mode", "light") == "dark"
     font_color = CHARCOAL_100 if is_dark else CHARCOAL_800
+
+    fig = go.Figure()
+    for stg, val in zip(stages, secs):
+        fig.add_trace(
+            go.Scatter(
+                x=[0, val],
+                y=[stg, stg],
+                mode="lines",
+                line=dict(color=CHART_LOLLIPOP_STEM, width=2.5),
+                hoverinfo="none",
+                showlegend=False,
+            )
+        )
+
+    fig.add_trace(
+        go.Scatter(
+            x=secs,
+            y=stages,
+            mode="markers+text",
+            marker=dict(
+                color=CHART_LOLLIPOP_MARKER,
+                size=14,
+                line=dict(color=WHITE, width=2),
+            ),
+            text=[f"{v:.3f}s" for v in secs],
+            textposition="middle right",
+            textfont=dict(size=12, color=font_color, family="Inter, Segoe UI, Roboto, sans-serif"),
+            cliponaxis=False,
+            hovertemplate="<b>%{y}</b><br>%{x:.3f}s<extra></extra>",
+            showlegend=False,
+        )
+    )
+
+    max_x = max(secs) if secs else 1.0
     fig.update_layout(
         template=tpl,
         height=max(220, 46 * len(stages) + 60),
-        margin=dict(l=10, r=50, t=10, b=10),
+        margin=dict(l=10, r=60, t=10, b=10),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=13, color=font_color),
         showlegend=False,
-        bargap=0.35,
     )
-    fig.update_xaxes(showgrid=False, zeroline=False)
+    fig.update_xaxes(
+        range=[0, max(max_x * 1.28, 0.05)],
+        ticksuffix="s",
+        rangemode="tozero",
+        showgrid=False,
+        zeroline=False,
+    )
     fig.update_yaxes(autorange="reversed", showgrid=False, zeroline=False)
     return fig
 
@@ -156,10 +186,41 @@ def render_processing() -> None:
     population = st.session_state.get("population")
     period_mode = st.session_state.get("period_mode")
     mask_ident = st.session_state.get("mask_identifiers", False)
+    kp_mode = st.session_state.get("kp_processing_mode", "INDIVIDUAL")
+    cons_uploads = st.session_state.get("consolidated_uploads") or {}
+    has_consolidated = kp_mode == "CONSOLIDATED" and len(cons_uploads) == 5
 
     prior_result = st.session_state.get("pipeline_result")
-    if prior_result is not None and file_hash and getattr(prior_result, "input_file_hash", "") and getattr(prior_result, "input_file_hash", "") != file_hash:
-        prior_result = None
+    if prior_result is not None:
+        prior_pop = str(getattr(prior_result, "population", "") or "").upper()
+        prior_hash = str(getattr(prior_result, "input_file_hash", "") or "")
+        invalidate_prior = False
+        if has_consolidated:
+            import hashlib
+            from core.consolidation import CONSOLIDATION_TYPOLOGIES
+
+            h_cons = hashlib.sha256()
+            for typ in CONSOLIDATION_TYPOLOGIES:
+                _, fbytes = cons_uploads[typ]
+                h_cons.update(typ.encode("utf-8"))
+                h_cons.update(hashlib.sha256(fbytes).hexdigest().encode("utf-8"))
+            cons_hash = h_cons.hexdigest()
+            if prior_pop != "CONSOLIDATED" or prior_hash != cons_hash:
+                invalidate_prior = True
+        else:
+            if prior_pop == "CONSOLIDATED" or (file_hash and prior_hash and prior_hash != file_hash):
+                invalidate_prior = True
+
+        if invalidate_prior:
+            prior_result = None
+            st.session_state["pipeline_result"] = None
+            st.session_state["activity_logs"] = []
+            st.session_state["stage_timings"] = {}
+            st.session_state["overall_progress"] = 0.0
+
+    if has_consolidated:
+        population = "CONSOLIDATED"
+        file_name = "CONSOLIDATED_KP (FSW, MSM, PWID, TG, VP)"
 
     if not population:
         for p_cand in ["PWID", "MSM", "TG", "VP", "FSW"]:
@@ -172,7 +233,7 @@ def render_processing() -> None:
     if not period_mode:
         period_mode = "SEM"
 
-    if not file_bytes and not prior_result:
+    if not file_bytes and not has_consolidated and not prior_result:
         st.warning(
             "**No active cohort register found in memory.** Please return to the Upload page to upload a workbook.",
             icon="⚠️",
@@ -237,7 +298,9 @@ def render_processing() -> None:
     # 5. Live Background System Activity Console
     st.markdown("### 🖥️ System Background Activity & Execution Console")
     console_placeholder = st.empty()
-    activity_logs: list[str] = st.session_state.get("activity_logs", [])
+    activity_logs: list[str] = (
+        st.session_state.get("activity_logs", []) if prior_result is not None else []
+    )
     if not activity_logs:
         if prior_result:
             activity_logs = [
@@ -422,18 +485,32 @@ def render_processing() -> None:
             prev_overall[0] = target_p
 
         try:
-            log_event(f"[PIPELINE] Initiating execution for {population} cohort register...")
-            result = run_full_pipeline(
-                file_source=file_bytes,
-                file_bytes=file_bytes,
-                file_name=file_name,
-                population=population,
-                period_mode=period_mode,
-                mask_identifiers=mask_ident,
-                stage_callback=stage_callback,
-                overall_callback=overall_callback,
-                force_rerun=force_run,
-            )
+            if has_consolidated:
+                from core.runner import run_consolidated_pipeline
+
+                log_event("[PIPELINE] Initiating Consolidated Multi-Typology KP execution (FSW, MSM, PWID, TG, VP)...")
+                result = run_consolidated_pipeline(
+                    files_by_typology=cons_uploads,
+                    period_mode=period_mode,
+                    mask_identifiers=mask_ident,
+                    stage_callback=stage_callback,
+                    overall_callback=overall_callback,
+                    force_rerun=force_run,
+                )
+                st.session_state["consolidation_audit"] = result.consolidation_audit
+            else:
+                log_event(f"[PIPELINE] Initiating execution for {population} cohort register...")
+                result = run_full_pipeline(
+                    file_source=file_bytes,
+                    file_bytes=file_bytes,
+                    file_name=file_name,
+                    population=population,
+                    period_mode=period_mode,
+                    mask_identifiers=mask_ident,
+                    stage_callback=stage_callback,
+                    overall_callback=overall_callback,
+                    force_rerun=force_run,
+                )
 
             # Store in session state
             st.session_state["pipeline_result"] = result

@@ -23,11 +23,16 @@ if sys.path and sys.path[0] != _ROOT:
         sys.path.remove(_ROOT)
     sys.path.insert(0, _ROOT)
 
+import pandas as pd  # noqa: E402
 import plotly.graph_objects as go  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from analytics.demographics import compute_kpi_demographic_summary  # noqa: E402
-from analytics.display_summary import compute_display_analytics  # noqa: E402
+from analytics.display_summary import (  # noqa: E402
+    append_typology_total_row,
+    compute_display_analytics,
+    style_table_with_total_row,
+)
 from analytics.visualizations.charts import (  # noqa: E402
     create_lollipop_chart,
     create_regional_heatmap,
@@ -40,7 +45,7 @@ from core.theme_tokens import (  # noqa: E402
     CHARCOAL_700,
     CHARCOAL_800,
     CHART_LOLLIPOP_MARKER,
-    CHART_LOLLIPOP_STEM,
+    CHART_PALETTE_12,
     CHART_SEQUENTIAL,
     GREEN_600,
     RED_600,
@@ -137,21 +142,36 @@ def _style_heatmap_figure(fig: go.Figure, height: int) -> go.Figure:
     return fig
 
 
-def _style_lollipop_figure(fig: go.Figure, height: int) -> go.Figure:
-    """Outlined markers in Royal Blue and soft stems in Slate Blue."""
-    for trace in fig.data:
-        if getattr(trace, "type", "") != "scatter":
-            continue
-        mode = str(getattr(trace, "mode", "") or "")
-        if "markers" in mode:
-            trace.marker.size = 15
-            trace.marker.color = CHART_LOLLIPOP_MARKER
-            trace.marker.line = dict(width=2, color=WHITE)
-        elif "lines" in mode:
-            trace.line.width = 2.5
-            trace.line.color = CHART_LOLLIPOP_STEM
-    fig.update_xaxes(ticksuffix="%", rangemode="tozero", showgrid=False)
-    fig.update_yaxes(showgrid=False)
+def _sr_horizontal_bar_figure(
+    sr_names: list[str], sr_rates: list[float], height: int
+) -> go.Figure:
+    """Horizontal bar chart of Sub-Recipient HTS Testing Coverage (%)."""
+    colors = [
+        CHART_PALETTE_12[i % len(CHART_PALETTE_12)] if CHART_PALETTE_12 else CHART_LOLLIPOP_MARKER
+        for i in range(len(sr_names))
+    ]
+    fig = go.Figure(
+        go.Bar(
+            y=sr_names,
+            x=sr_rates,
+            orientation="h",
+            marker=dict(color=colors, cornerradius=4, line=dict(width=0)),
+            text=[f"{v:.1f}%" for v in sr_rates],
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="<b>%{y}</b><br>Testing Coverage: %{x:.1f}%<extra></extra>",
+        )
+    )
+    max_x = max(sr_rates) if sr_rates else 100.0
+    fig.update_layout(showlegend=False, bargap=0.35, title="SR HTS Testing Coverage (%)")
+    fig.update_xaxes(
+        range=[0, max(max_x * 1.25, 105.0)],
+        ticksuffix="%",
+        rangemode="tozero",
+        title_text="Testing Coverage (%)",
+        showgrid=False,
+    )
+    fig.update_yaxes(autorange="reversed", showgrid=False)
     return _polish_figure(fig, height=height)
 
 
@@ -211,10 +231,41 @@ def render_dashboard() -> None:
     ):
         res.summary_df = None
 
-    # Reporting Period Filter Bar
+    # Geography hierarchy from pre-computed display analytics
+    base_disp = res.display_analytics or {}
+    geo_matrix = base_disp.get("geography_matrix", {})
+    regions_list = geo_matrix.get("regions", [])
+    geo_hierarchy = geo_matrix.get("hierarchy", {})
+
+    # Reporting Period & Geographical Filter Bar (aligned with Analytics page)
+    if "prev_dash_filter_region" not in st.session_state:
+        st.session_state["prev_dash_filter_region"] = "All Regions"
+    if "prev_dash_filter_county" not in st.session_state:
+        st.session_state["prev_dash_filter_county"] = "All Counties"
+
     with _card_container("dashboard_filter_bar"):
-        f_pcol, f_infocol = st.columns([1.5, 3.5])
-        with f_pcol:
+        f_top1, f_top2 = st.columns([5, 1])
+        with f_top1:
+            st.markdown("#### 🔎 Interactive Geographical & Period Filter Bar")
+        with f_top2:
+            if st.button(
+                "Reset ↺",
+                use_container_width=True,
+                key="dash_reset_filters_btn",
+                help="Reset all filters to national view",
+            ):
+                st.session_state["sel_dashboard_period"] = "SEM"
+                st.session_state["period_mode"] = "SEM"
+                st.session_state["sel_dash_region"] = "All Regions"
+                st.session_state["sel_dash_county"] = "All Counties"
+                st.session_state["sel_dash_sr"] = "All Sub-Recipients"
+                st.session_state["prev_dash_filter_region"] = "All Regions"
+                st.session_state["prev_dash_filter_county"] = "All Counties"
+                st.rerun()
+
+        f_col0, f_col1, f_col2, f_col3 = st.columns([1.2, 1.2, 1.2, 1.4])
+
+        with f_col0:
             selected_period = st.selectbox(
                 "Reporting Period",
                 options=["SEM", "Q1", "Q2"],
@@ -229,8 +280,102 @@ def render_dashboard() -> None:
             )
             st.session_state["period_mode"] = selected_period
             period_mode = selected_period
-        with f_infocol:
-            st.caption("⚡ **Dynamic Period Engine Active**: Executive metrics, coverage meters, and regional performance matrices automatically recalculate for the selected reporting timeframe.")
+
+        with f_col1:
+            region_options = ["All Regions"] + regions_list
+            selected_region = st.selectbox("Region", options=region_options, key="sel_dash_region")
+
+        # When Region changes, cascade reset to child filters
+        if selected_region != st.session_state["prev_dash_filter_region"]:
+            st.session_state["prev_dash_filter_region"] = selected_region
+            st.session_state["sel_dash_county"] = "All Counties"
+            st.session_state["sel_dash_sr"] = "All Sub-Recipients"
+
+        with f_col2:
+            if selected_region != "All Regions" and selected_region in geo_hierarchy:
+                available_counties = ["All Counties"] + sorted(geo_hierarchy[selected_region].keys())
+            else:
+                available_counties = ["All Counties"] + geo_matrix.get("counties", [])
+
+            if st.session_state.get("sel_dash_county") not in available_counties:
+                st.session_state["sel_dash_county"] = "All Counties"
+
+            selected_county = st.selectbox("County", options=available_counties, key="sel_dash_county")
+
+        # When County changes, cascade reset to Sub-Recipient
+        if selected_county != st.session_state["prev_dash_filter_county"]:
+            st.session_state["prev_dash_filter_county"] = selected_county
+            st.session_state["sel_dash_sr"] = "All Sub-Recipients"
+
+        with f_col3:
+            if selected_region != "All Regions" and selected_county != "All Counties":
+                available_srs = ["All Sub-Recipients"] + sorted(
+                    geo_hierarchy.get(selected_region, {}).get(selected_county, [])
+                )
+            elif selected_region != "All Regions":
+                all_srs_in_reg: list[str] = []
+                for srs in geo_hierarchy.get(selected_region, {}).values():
+                    all_srs_in_reg.extend(srs)
+                available_srs = ["All Sub-Recipients"] + sorted(set(all_srs_in_reg))
+            else:
+                available_srs = ["All Sub-Recipients"] + geo_matrix.get("sub_recipients", [])
+
+            if st.session_state.get("sel_dash_sr") not in available_srs:
+                st.session_state["sel_dash_sr"] = "All Sub-Recipients"
+
+            selected_sr = st.selectbox("Sub-Recipient (SR)", options=available_srs, key="sel_dash_sr")
+
+        st.caption(
+            "⚡ **Dynamic Filter & Period Engine Active**: Executive metrics, coverage meters, "
+            "and regional performance matrices automatically recalculate for the selected filters."
+        )
+
+    # Match column name variants case-insensitively
+    def _match_column(df: pd.DataFrame | None, *names: str) -> str | None:
+        if df is None:
+            return None
+        col_lut = {c.lower().replace(" ", "_"): c for c in df.columns}
+        for n in names:
+            k = n.lower().replace(" ", "_")
+            if k in col_lut:
+                return col_lut[k]
+        return None
+
+    # Filter any tabular frame directly without groupby (Strict compliance with D-040 & D-041)
+    def _filter_df_by_geo(df: pd.DataFrame | None) -> pd.DataFrame | None:
+        if df is None or df.empty:
+            return df
+        filtered = df
+        reg_c = _match_column(filtered, "region", "REGION")
+        if reg_c and selected_region != "All Regions":
+            filtered = filtered[
+                filtered[reg_c].astype(str).str.strip().str.upper() == selected_region.strip().upper()
+            ]
+        county_c = _match_column(filtered, "county", "COUNTY")
+        if county_c and selected_county != "All Counties":
+            filtered = filtered[
+                filtered[county_c].astype(str).str.strip().str.upper() == selected_county.strip().upper()
+            ]
+        sr_c = _match_column(filtered, "sr_name", "SR_NAME", "SR Name", "sub_recipient", "sr")
+        if sr_c and selected_sr != "All Sub-Recipients":
+            filtered = filtered[
+                filtered[sr_c].astype(str).str.strip().str.upper() == selected_sr.strip().upper()
+            ]
+        return filtered
+
+    is_filtered = (
+        selected_region != "All Regions"
+        or selected_county != "All Counties"
+        or selected_sr != "All Sub-Recipients"
+    )
+    filter_tags: list[str] = []
+    if selected_region != "All Regions":
+        filter_tags.append(f"Region: {selected_region}")
+    if selected_county != "All Counties":
+        filter_tags.append(f"County: {selected_county}")
+    if selected_sr != "All Sub-Recipients":
+        filter_tags.append(f"SR: {selected_sr}")
+    filter_label = f" — [{', '.join(filter_tags)}]" if filter_tags else ""
 
     # Resolve period-specific standardized summary table and KPI table with session caching
     summary_cache_key = f"_summary_{population}_{selected_period}"
@@ -245,6 +390,7 @@ def render_dashboard() -> None:
                 cleaned_kplhiv=cleaned_kp,
                 population=population,
                 period_mode=selected_period,
+                precomputed_analytics=getattr(res, "precomputed_analytics", None),
             )
         st.session_state[summary_cache_key] = period_summary_df
 
@@ -259,16 +405,28 @@ def render_dashboard() -> None:
         )
         st.session_state[kpi_cache_key] = period_kpi_df
 
-    # Dynamically compute display analytics for the selected period
+    filtered_summary = _filter_df_by_geo(period_summary_df)
+    filtered_reg = _filter_df_by_geo(cleaned_reg)
+    filtered_kp = _filter_df_by_geo(cleaned_kp)
+    filtered_kpi = _filter_df_by_geo(period_kpi_df)
+
+    filtered_total_cohort = (
+        len(filtered_reg) if (is_filtered and filtered_reg is not None) else total_cohort
+    )
+    filtered_active_kplhiv = (
+        len(filtered_kp) if (is_filtered and filtered_kp is not None) else active_kplhiv
+    )
+
+    # Dynamically compute display analytics for the selected period & geographical filters
     disp = compute_display_analytics(
-        summary_df=period_summary_df,
-        reg_analyzed=cleaned_reg,
-        kp_analyzed=cleaned_kp,
+        summary_df=filtered_summary,
+        reg_analyzed=filtered_reg,
+        kp_analyzed=filtered_kp,
         population=population,
         period_mode=selected_period,
-        total_cohort=total_cohort,
-        active_kplhiv=active_kplhiv,
-        kpi_summary_df=period_kpi_df,
+        total_cohort=filtered_total_cohort,
+        active_kplhiv=filtered_active_kplhiv,
+        kpi_summary_df=filtered_kpi,
         dqa_results=res.dqa_results,
     )
 
@@ -281,10 +439,12 @@ def render_dashboard() -> None:
         (f"🗓️ Period: {selected_period}", "charcoal"),
         (f"⏱️ {duration:.2f}s", "charcoal"),
     ]
+    for tag in filter_tags:
+        hero_badges.append((f"📍 {tag}", "charcoal"))
 
     st.markdown(
         hero_html(
-            title="Cohort Performance Dashboard",
+            title=f"Cohort Performance Dashboard{filter_label}",
             subtitle=f"Workbook: {file_name} — High-level programme indicators, coverage metrics, and regional rankings.",
             badges=hero_badges,
             eyebrow="EXECUTIVE PERFORMANCE COCKPIT",
@@ -297,16 +457,16 @@ def render_dashboard() -> None:
     # SECTION A: PROGRAMME OVERVIEW (Topline KPI Metrics)
     # =========================================================================
     with _section_container("kpi_section"):
-        st.subheader("1. Programme Health Overview")
+        st.subheader(f"1. Programme Health Overview{filter_label}")
         col1, col2, col3, col4 = st.columns(4)
         col1.metric(
             label="Total Cohort Clients",
-            value=f"{total_cohort:,}",
+            value=f"{filtered_total_cohort:,}",
             help="Total deduplicated client records in the registered cohort.",
         )
         col2.metric(
             label="Active KPLHIV",
-            value=f"{active_kplhiv:,}",
+            value=f"{filtered_active_kplhiv:,}",
             help="Clients active on ART in the KPLHIV tracking sheet.",
         )
         col3.metric(
@@ -391,7 +551,7 @@ def render_dashboard() -> None:
         st.divider()
 
         with _section_container("perf_section"):
-            st.subheader("2. Regional & Sub-Recipient Performance")
+            st.subheader(f"2. Regional & Sub-Recipient Performance{filter_label}")
             st.caption("Geographic comparison of testing coverage, prevention package, and PrEP uptake.")
 
             perf_rows = max(len(reg_perf), min(len(sr_perf), 10))
@@ -431,22 +591,41 @@ def render_dashboard() -> None:
                     sr_names = [s["sr_name"] for s in sr_perf[:10]]
                     sr_rates = [s.get("testing_rate", 0.0) for s in sr_perf[:10]]
                     st.markdown(_podium_html(sr_perf), unsafe_allow_html=True)
-                    fig_lol = create_lollipop_chart(
-                        categories=sr_names,
-                        values=sr_rates,
-                        title="SR HTS Testing Coverage (%)",
-                        x_label="Testing Coverage (%)",
+                    fig_bar = _sr_horizontal_bar_figure(
+                        sr_names=sr_names,
+                        sr_rates=sr_rates,
+                        height=perf_height,
                     )
-                    fig_lol = _style_lollipop_figure(fig_lol, height=perf_height)
-                    st.plotly_chart(fig_lol, use_container_width=True, config={"displayModeBar": False})
+                    st.plotly_chart(fig_bar, use_container_width=True, config={"displayModeBar": False})
                     with st.expander("ℹ️ How to read this chart"):
                         st.markdown(
-                            "- Each dot is a **Sub-Recipient**; the further right, the higher its HTS testing coverage.\n"
+                            "- Each horizontal bar is a **Sub-Recipient**; the longer the bar, the higher its HTS testing coverage.\n"
                             "- The medals above the chart show the three best-ranked Sub-Recipients.\n"
-                            "- Sub-Recipients at the left end are the first candidates for support."
+                            "- Sub-Recipients with the shortest bars are the first candidates for support."
                         )
                 else:
                     st.info("No Sub-Recipient ranking available.")
+
+    # =========================================================================
+    # SECTION B2: CONSOLIDATED TYPOLOGY BREAKDOWN (Consolidated Mode Only)
+    # =========================================================================
+    typ_breakdown = disp.get("typology_breakdown", [])
+    if str(population).upper() == "CONSOLIDATED" and typ_breakdown:
+        st.divider()
+        with _section_container("consolidated_typology_section"):
+            st.subheader("🧩 Consolidated Multi-Typology Breakdown")
+            st.caption(
+                "Combined KP results disaggregated across typologies using the OPTMIZED_MERGING.ipynb "
+                "methodology (PWID NSP-gated; non-PWID exempt from NSP)."
+            )
+            tb_df = append_typology_total_row(pd.DataFrame(typ_breakdown))
+            styled_tb = style_table_with_total_row(tb_df)
+            st.dataframe(styled_tb, use_container_width=True, hide_index=True)
+
+            audit_rows = disp.get("consolidation_audit") or []
+            if audit_rows:
+                with st.expander("📋 Source-to-Consolidated Record Reconciliation Audit", expanded=False):
+                    st.dataframe(pd.DataFrame(audit_rows), use_container_width=True, hide_index=True)
 
     # =========================================================================
     # SECTION C: WORKFLOW PROGRESSION TO ANALYTICS

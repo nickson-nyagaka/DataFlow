@@ -26,6 +26,7 @@ def build_export_summary(
     period_mode: str = "SEM",
     compat: CompatSwitches | None = None,
     layout_spec: LayoutSpec | None = None,
+    precomputed_analytics: dict | None = None,
 ) -> pd.DataFrame:
     """
     Builds the final formatted summary DataFrame ready for Excel export.
@@ -72,19 +73,37 @@ def build_export_summary(
     if "peer_educator_code" not in reg_df.columns:
         reg_df["peer_educator_code"] = "PE_UNKNOWN"
 
-    # 2. Run analytics orchestrator to get indicator flags and merged summaries
-    analytics_res = run_analytics(
-        register_df=reg_df,
-        kplhiv_df=kp_df,
-        population=population,
-        compat=compat,
-    )
+    # 2. Run analytics orchestrator strictly separated by mode (reuse precomputed if provided)
+    is_consolidated = population.strip().upper() == "CONSOLIDATED"
+    if is_consolidated:
+        if precomputed_analytics is not None and "final_summary" in precomputed_analytics:
+            analytics_res = precomputed_analytics
+        else:
+            from analytics.consolidated import run_consolidated_analytics
+
+            analytics_res = run_consolidated_analytics(
+                register_df=reg_df,
+                kplhiv_df=kp_df,
+            )
+        key_cols = ["county", "sr_name", "region", "key_vulnerable_population_type"]
+    else:
+        analytics_res = run_analytics(
+            register_df=reg_df,
+            kplhiv_df=kp_df,
+            population=population,
+            compat=compat,
+        )
+        key_cols = ["county", "sr_name", "region"]
     merged = analytics_res["final_summary"]
 
     # Standardize geography keys on merged summary
     for col in ["county", "sr_name", "region"]:
         if col in merged.columns:
             merged[col] = merged[col].apply(_standardize_geography_value)
+    if is_consolidated and "key_vulnerable_population_type" in merged.columns:
+        merged["key_vulnerable_population_type"] = (
+            merged["key_vulnerable_population_type"].fillna("MISSING").astype(str).str.strip().str.upper()
+        )
 
     # 3. PWID total_nsp_SEM resolution (D-032)
     if "total_nsp_SEM" in layout_spec.all_columns:
@@ -96,7 +115,7 @@ def build_export_summary(
     # 4. Ensure all layout columns exist
     for col in layout_spec.all_columns:
         if col not in merged.columns:
-            if col in ["county", "sr_name", "region"]:
+            if col in key_cols:
                 merged[col] = "(MISSING)"
             else:
                 merged[col] = 0
@@ -105,12 +124,11 @@ def build_export_summary(
     final_df = merged[layout_spec.all_columns].copy()
 
     # 6. Cast indicator columns to integer (D-038)
-    key_cols = ["county", "sr_name", "region"]
     for col in final_df.columns:
         if col not in key_cols:
             final_df[col] = pd.to_numeric(final_df[col], errors="coerce").fillna(0).astype(int)
 
-    # 7. Hierarchical sorting: County -> SR Name -> Region with (MISSING) at the bottom (D-037)
+    # 7. Hierarchical sorting: key columns with (MISSING) at the bottom (D-037)
     def _sort_key(series: pd.Series) -> pd.Series:
         return series.apply(lambda x: (1 if str(x) == "(MISSING)" else 0, str(x).upper()))
 

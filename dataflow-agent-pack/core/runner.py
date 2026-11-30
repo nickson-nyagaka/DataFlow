@@ -62,6 +62,9 @@ class PipelineResult:
     timestamp: str
     cached: bool = False
     progress_snapshot: dict[str, Any] = field(default_factory=dict)
+    processing_mode: str = "INDIVIDUAL"
+    consolidation_audit: Any = None
+    precomputed_analytics: dict[str, Any] | None = None
 
 
 def compute_file_hash(source: bytes | Path | str) -> str:
@@ -430,6 +433,7 @@ def write_run_metadata(result: PipelineResult, path: Path | str = RUN_METADATA_P
         "input_file_hash": result.input_file_hash,
         "config_hash": result.config_hash,
         "population": result.population,
+        "processing_mode": getattr(result, "processing_mode", "INDIVIDUAL"),
         "period_mode": result.period_mode,
         "total_cohort": result.total_cohort,
         "active_kplhiv": result.active_kplhiv,
@@ -444,6 +448,269 @@ def write_run_metadata(result: PipelineResult, path: Path | str = RUN_METADATA_P
     }
     with open(p, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
+
+
+def run_consolidated_pipeline(
+    files_by_typology: dict[str, tuple[str, bytes]],
+    period_mode: str = "SEM",
+    config_dir: Path | str | None = None,
+    mask_identifiers: bool = False,
+    force_rerun: bool = False,
+    provisional_indicators: list[str] | None = None,
+    output_dir: Path | str = "runtime/exports",
+    progress_callback: Callable[[str, float, str], None] | None = None,
+    stage_callback: Callable[[str, str, float, str, str | None], None] | None = None,
+    overall_callback: Callable[[float, str], None] | None = None,
+) -> PipelineResult:
+    """Executes the full 5-stage pipeline for Consolidated Multi-Typology KP datasets.
+
+    Combines FSW, MSM, PWID, TG, and VP workbooks via `core.consolidation`,
+    evaluates indicators strictly via `analytics.consolidated` (OPTMIZED_MERGING.ipynb),
+    runs the standard 19-rule DQA engine, and assembles clearly-labeled
+    CONSOLIDATED reporting packages.
+    """
+    from analytics.consolidated import run_consolidated_analytics
+    from core.consolidation import (
+        CONSOLIDATION_TYPOLOGIES,
+        consolidate_kp_workbooks,
+        validate_consolidation_workbooks,
+    )
+
+    if progress_callback is None and (stage_callback is not None or overall_callback is not None):
+        def _bridged_callback(snapshot: dict[str, Any]) -> None:
+            if overall_callback:
+                overall_pct = snapshot.get("overall_progress", snapshot.get("overall_progress_pct", 0.0)) / 100.0
+                active_msg = next(
+                    (
+                        s_data.get("current_operation", "")
+                        for s_data in snapshot.get("stages", {}).values()
+                        if s_data.get("status") == "running" and s_data.get("current_operation")
+                    ),
+                    f"Overall progress: {int(overall_pct * 100)}%",
+                )
+                overall_callback(overall_pct, active_msg)
+            if stage_callback:
+                for s_id, s_data in snapshot.get("stages", {}).items():
+                    s_status = s_data.get("status", "pending")
+                    s_pct = s_data.get("progress_pct", 0.0) / 100.0
+                    s_op = s_data.get("current_operation", "")
+                    dur_s = s_data.get("duration_seconds", 0.0)
+                    stage_callback(s_id, s_status, s_pct, s_op, dur_s)
+        progress_callback = _bridged_callback
+
+    start_total = time.perf_counter()
+    stage_timings: dict[str, float] = {}
+    population = "CONSOLIDATED"
+
+    pm = ProgressManager(callback=progress_callback)
+
+    hasher = hashlib.sha256()
+    file_names: list[str] = []
+    for typ in CONSOLIDATION_TYPOLOGIES:
+        fname, fbytes = files_by_typology[typ]
+        file_names.append(f"{typ}:{fname}")
+        hasher.update(typ.encode("utf-8"))
+        hasher.update(hashlib.sha256(fbytes).hexdigest().encode("utf-8"))
+    file_hash = hasher.hexdigest()
+    combined_file_name = "CONSOLIDATED_KP (" + ", ".join(CONSOLIDATION_TYPOLOGIES) + ")"
+
+    cfg_hash = compute_config_hash(
+        population,
+        period_mode,
+        config_dir=str(config_dir) if config_dir else "config/populations",
+    )
+    cache_key = (population, file_hash, cfg_hash, period_mode)
+
+    if not force_rerun and cache_key in _PIPELINE_CACHE:
+        cached_res = _PIPELINE_CACHE[cache_key]
+        cached_res.cached = True
+        for st_id, dur in cached_res.stage_timings.items():
+            pm.start_stage(st_id, f"Loaded verified consolidated result from cache ({dur:.2f}s)")
+            pm.complete_stage(st_id, f"Completed in {dur:.2f}s (cached)", {"duration_seconds": dur})
+        return cached_res
+
+    try:
+        # Stage 1: Single-Pass Parallel Multi-Typology Validation & Consolidation
+        pm.start_stage("ingestion", "Validating and consolidating FSW, MSM, PWID, TG & VP workbooks...")
+        t0 = time.perf_counter()
+        reg_raw, kp_raw, audit = consolidate_kp_workbooks(
+            files_by_typology=files_by_typology,
+            progress_callback=lambda pct, msg: pm.update_progress("ingestion", pct, msg),
+        )
+        stage_timings["ingestion"] = round(time.perf_counter() - t0, 3)
+        pm.complete_stage(
+            "ingestion",
+            f"Consolidated {len(reg_raw):,} Register & {len(kp_raw):,} KPLHIV records across 5 typologies",
+            metrics={
+                "register_rows": len(reg_raw),
+                "kplhiv_rows": len(kp_raw),
+                "duration_seconds": stage_timings["ingestion"],
+            },
+        )
+
+        # Stage 2: Cleaning (Zero-copy reference pass; Cell 19 standardization runs in Stage 4)
+        pm.start_stage("cleaning", "Standardizing consolidated identifiers and demographic fields...")
+        t0 = time.perf_counter()
+        pm.update_progress("cleaning", 50.0, "Preparing cleaned consolidated dataframes...")
+        reg_clean = reg_raw
+        kp_clean = kp_raw
+        stage_timings["cleaning"] = round(time.perf_counter() - t0, 3)
+        pm.complete_stage(
+            "cleaning",
+            f"Prepared {len(reg_clean):,} consolidated client records for DQA and notebook analytics",
+            metrics={"duration_seconds": stage_timings["cleaning"]},
+        )
+
+        # Stage 3: 19-Rule Data Quality Assurance
+        pm.start_stage("dqa", "Executing 19-rule DQA audit on consolidated cohort...")
+        t0 = time.perf_counter()
+        pm.update_progress("dqa", 50.0, "Evaluating demographic, linkage, and clinical consistency rules...")
+        dqa_results = run_dqa(reg_clean, kp_clean, population=population, block_on_critical=False)
+        stage_timings["dqa"] = round(time.perf_counter() - t0, 3)
+        pm.complete_stage(
+            "dqa",
+            f"Identified {dqa_results.total_exceptions:,} DQA exceptions",
+            metrics={
+                "total_exceptions": dqa_results.total_exceptions,
+                "critical": dqa_results.severity_counts.get("Critical", 0),
+                "duration_seconds": stage_timings["dqa"],
+            },
+        )
+
+        # Stage 4: Consolidated Analytical Engine (OPTMIZED_MERGING.ipynb — single pass)
+        pm.start_stage("analytics", "Computing Consolidated Defined Package & cascade indicators...")
+        t0 = time.perf_counter()
+        pm.update_progress("analytics", 35.0, "Evaluating Cell 19 row-wise indicators and PWID NSP gating...")
+        cons_res = run_consolidated_analytics(reg_clean, kp_clean)
+        reg_analyzed = cons_res["cleaned_register"]
+        kp_analyzed = cons_res["cleaned_kplhiv"]
+        kp_summary_df = cons_res["summary_kplhiv"]
+        typology_summary_df = cons_res["typology_summary"]
+
+        pm.update_progress("analytics", 70.0, "Building 4-key consolidated summary and KPI Age x Sex tables...")
+        summary_df = build_export_summary(
+            cleaned_register=reg_analyzed,
+            cleaned_kplhiv=kp_analyzed,
+            population=population,
+            period_mode=period_mode,
+            precomputed_analytics=cons_res,
+        )
+        kpi_summary_df = compute_kpi_demographic_summary(
+            reg_analyzed,
+            population=population,
+            period_mode=period_mode,
+        )
+        stage_timings["analytics"] = round(time.perf_counter() - t0, 3)
+        pm.complete_stage(
+            "analytics",
+            f"Computed consolidated indicators across {len(summary_df):,} County/SR/Region/Typology rows",
+            metrics={"summary_rows": len(summary_df), "duration_seconds": stage_timings["analytics"]},
+        )
+
+        # Stage 5: Consolidated Reporting Package (reusing precomputed_summary)
+        pm.start_stage("reporting", "Assembling Consolidated Master Excel Workbook and ZIP Package...")
+        t0 = time.perf_counter()
+        pm.update_progress("reporting", 20.0, "Preparing Consolidated Summary, Typology Summary, and Audit tabs...")
+        package_paths = build_reporting_package(
+            cleaned_register=reg_analyzed,
+            cleaned_kplhiv=kp_analyzed,
+            population=population,
+            period_mode=period_mode,
+            dqa_exceptions_df=dqa_results.exceptions_df,
+            input_file_hash=file_hash,
+            config_hash=cfg_hash,
+            mask_identifiers=mask_identifiers,
+            provisional_indicators=provisional_indicators,
+            output_dir=output_dir,
+            extra_sheets={
+                "Typology_Summary": typology_summary_df,
+                "Consolidation_Audit": audit.to_dataframe(),
+            },
+            precomputed_summary=summary_df,
+            progress_callback=lambda pct, msg: pm.update_progress("reporting", pct, msg),
+        )
+        stage_timings["reporting"] = round(time.perf_counter() - t0, 3)
+        pm.complete_stage(
+            "reporting",
+            "Consolidated Master Excel Workbook and Modular ZIP Package assembled",
+            metrics={"package_count": len(package_paths), "duration_seconds": stage_timings["reporting"]},
+        )
+
+        total_duration = round(time.perf_counter() - start_total, 3)
+        total_cohort = (
+            int(summary_df["TotalCohort"].sum())
+            if not summary_df.empty and "TotalCohort" in summary_df.columns
+            else len(reg_clean)
+        )
+        active_kplhiv = (
+            int(summary_df["Total_KPLHIV"].sum())
+            if not summary_df.empty and "Total_KPLHIV" in summary_df.columns
+            else len(kp_clean)
+        )
+        crit_count = dqa_results.severity_counts.get("Critical", 0)
+        major_count = dqa_results.severity_counts.get("Major", 0)
+        minor_count = dqa_results.severity_counts.get("Minor", 0)
+
+        display_analytics = compute_display_analytics(
+            summary_df=summary_df,
+            reg_analyzed=reg_analyzed,
+            kp_analyzed=kp_analyzed,
+            population=population,
+            period_mode=period_mode,
+            total_cohort=total_cohort,
+            active_kplhiv=active_kplhiv,
+            kpi_summary_df=kpi_summary_df,
+            dqa_results=dqa_results,
+        )
+        display_analytics["consolidation_audit"] = audit.to_dataframe().to_dict(orient="records")
+        display_analytics["consolidation_reconciled"] = (
+            audit.register_reconciled and audit.kplhiv_reconciled
+        )
+        display_analytics["source_files"] = file_names
+
+        ts = datetime.now(UTC).isoformat()
+        result = PipelineResult(
+            input_file_name=combined_file_name,
+            input_file_hash=file_hash,
+            config_hash=cfg_hash,
+            population=population,
+            period_mode=period_mode,
+            cleaned_register=reg_analyzed,
+            cleaned_kplhiv=kp_analyzed,
+            dqa_results=dqa_results,
+            summary_df=summary_df,
+            kplhiv_summary_df=kp_summary_df,
+            package_paths=package_paths,
+            display_analytics=display_analytics,
+            stage_timings=stage_timings,
+            total_cohort=total_cohort,
+            active_kplhiv=active_kplhiv,
+            total_dqa_exceptions=dqa_results.total_exceptions,
+            critical_dqa_count=crit_count,
+            major_dqa_count=major_count,
+            minor_dqa_count=minor_count,
+            duration_seconds=total_duration,
+            timestamp=ts,
+            cached=False,
+            progress_snapshot=pm.snapshot(),
+            processing_mode="CONSOLIDATED",
+            consolidation_audit=audit,
+            precomputed_analytics=cons_res,
+        )
+        _PIPELINE_CACHE[cache_key] = result
+        write_run_metadata(result)
+        return result
+
+    except Exception as exc:
+        if isinstance(exc, ProcessingStageError):
+            raise
+        raise ProcessingStageError(
+            stage=1,
+            stage_name="Consolidated Pipeline Execution",
+            step="Multi-Typology Consolidation",
+            message=str(exc),
+            remediation="Verify all five KP workbooks match the 337/72 template schemas and retry.",
+        ) from exc
 
 
 def read_latest_run_metadata(path: Path | str = RUN_METADATA_PATH) -> dict[str, Any] | None:

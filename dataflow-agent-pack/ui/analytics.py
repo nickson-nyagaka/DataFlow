@@ -433,6 +433,22 @@ def render_analytics() -> None:
             ]
             selected_category = st.selectbox("Indicator Focus", options=cat_options, key="sel_category")
 
+    selected_typology = "All Typologies"
+    if str(population).upper() == "CONSOLIDATED" and result.summary_df is not None and "key_vulnerable_population_type" in result.summary_df.columns:
+        typ_opts = ["All Typologies"] + sorted(
+            {
+                str(v).strip().upper()
+                for v in result.summary_df["key_vulnerable_population_type"].dropna().unique()
+                if str(v).strip()
+            }
+        )
+        selected_typology = st.selectbox(
+            "Filter by KP Typology (Consolidated Mode)",
+            options=typ_opts,
+            index=0,
+            key="sel_analytics_typology",
+        )
+
     # Match column name variants case-insensitively
     def _match_column(df: pd.DataFrame | None, *names: str) -> str | None:
         if df is None:
@@ -464,6 +480,11 @@ def render_analytics() -> None:
             filtered = filtered[
                 filtered[sr_c].astype(str).str.strip().str.upper() == selected_sr.strip().upper()
             ]
+        typ_c = _match_column(filtered, "key_vulnerable_population_type", "population_type")
+        if typ_c and selected_typology != "All Typologies":
+            filtered = filtered[
+                filtered[typ_c].astype(str).str.strip().str.upper() == selected_typology.strip().upper()
+            ]
         return filtered
 
     # Active filter descriptor
@@ -471,6 +492,7 @@ def render_analytics() -> None:
         selected_region != "All Regions"
         or selected_county != "All Counties"
         or selected_sr != "All Sub-Recipients"
+        or selected_typology != "All Typologies"
     )
     filter_tags = []
     if selected_region != "All Regions":
@@ -479,6 +501,8 @@ def render_analytics() -> None:
         filter_tags.append(f"County: {selected_county}")
     if selected_sr != "All Sub-Recipients":
         filter_tags.append(f"SR: {selected_sr}")
+    if selected_typology != "All Typologies":
+        filter_tags.append(f"Typology: {selected_typology}")
     filter_label = f" — [{', '.join(filter_tags)}]" if filter_tags else ""
 
     cleaned_reg = result.cleaned_register
@@ -507,6 +531,7 @@ def render_analytics() -> None:
                 cleaned_kplhiv=cleaned_kp,
                 population=population,
                 period_mode=selected_period,
+                precomputed_analytics=getattr(result, "precomputed_analytics", None),
             )
         st.session_state[summary_cache_key] = period_summary_df
 

@@ -209,6 +209,10 @@ def build_reporting_package(
     config_hash: str = "N/A",
     compat_state: dict[str, Any] | None = None,
     provisional_indicators: list[str] | None = None,
+    extra_sheets: dict[str, pd.DataFrame] | None = None,
+    precomputed_summary: pd.DataFrame | None = None,
+    reuse_static_workbooks: bool = False,
+    progress_callback: Any = None,
 ) -> dict[str, Path]:
     """
     Builds both the master multi-tab Excel workbook and the modular ZIP package (D-033).
@@ -225,14 +229,20 @@ def build_reporting_package(
     layout = manager.get_layout_for(population, period_mode)
     sheet_name = manager.get_sheet_name_for(population, period_mode)
 
-    # 1. Build summary DataFrame
-    summary_df = build_export_summary(
-        cleaned_register=cleaned_register,
-        cleaned_kplhiv=cleaned_kplhiv,
-        population=population,
-        period_mode=period_mode,
-        layout_spec=layout,
-    )
+    # 1. Build summary DataFrame (reusing precomputed_summary if already generated)
+    if precomputed_summary is not None:
+        summary_df = precomputed_summary
+    else:
+        summary_df = build_export_summary(
+            cleaned_register=cleaned_register,
+            cleaned_kplhiv=cleaned_kplhiv,
+            population=population,
+            period_mode=period_mode,
+            layout_spec=layout,
+        )
+
+    if progress_callback:
+        progress_callback(45.0, "Streaming cleaned cohort XML rows for Master & Modular workbooks...")
 
     is_large = len(cleaned_register) > 500
     register_xml_bytes: bytes | None = None
@@ -291,19 +301,21 @@ def build_reporting_package(
         config=manager,
     )
 
+    if extra_sheets:
+        for extra_name, extra_df in extra_sheets.items():
+            if isinstance(extra_df, pd.DataFrame) and not extra_df.empty:
+                export_dataframe_sheet(
+                    master_wb,
+                    extra_name[:31],
+                    extra_df,
+                    mask_identifiers=False,
+                    config=manager,
+                )
+
     master_path = out_dir / f"DATAFLOW_Master_{population.upper()}_{period_mode.upper()}.xlsx"
     master_wb.save(master_path)
     master_wb.close()
     del master_wb
-
-    if is_large and register_xml_bytes is not None:
-        inject_sheet_xml_bytes(
-            master_path,
-            "Cleaned Register",
-            register_xml_bytes,
-            total_rows=total_reg_rows,
-            last_col_letter=last_reg_col,
-        )
 
     # 3. Build Modular Workbooks for ZIP Package
     pop_str = population.upper()
@@ -319,37 +331,61 @@ def build_reporting_package(
     del summary_wb
 
     cleaned_data_path = out_dir / f"02_Cleaned_Data_{pop_str}.xlsx"
+    reuse_cleaned = reuse_static_workbooks and cleaned_data_path.exists()
     if is_large and register_xml_bytes is not None:
-        cleaned_wb = openpyxl.Workbook()
-        if cleaned_wb.active is not None:
-            cleaned_wb.remove(cleaned_wb.active)
-        export_dataframe_sheet(
-            cleaned_wb,
-            "Cleaned Register",
-            cleaned_register,
-            mask_identifiers=mask_identifiers,
-            config=manager,
-            header_only=True,
-        )
-        export_dataframe_sheet(
-            cleaned_wb,
-            "Cleaned KPLHIV",
-            cleaned_kplhiv,
-            mask_identifiers=mask_identifiers,
-            config=manager,
-            header_only=False,
-        )
-        cleaned_wb.save(cleaned_data_path)
-        cleaned_wb.close()
-        del cleaned_wb
-        inject_sheet_xml_bytes(
-            cleaned_data_path,
-            "Cleaned Register",
-            register_xml_bytes,
-            total_rows=total_reg_rows,
-            last_col_letter=last_reg_col,
-        )
-    else:
+        if not reuse_cleaned:
+            cleaned_wb = openpyxl.Workbook()
+            if cleaned_wb.active is not None:
+                cleaned_wb.remove(cleaned_wb.active)
+            export_dataframe_sheet(
+                cleaned_wb,
+                "Cleaned Register",
+                cleaned_register,
+                mask_identifiers=mask_identifiers,
+                config=manager,
+                header_only=True,
+            )
+            export_dataframe_sheet(
+                cleaned_wb,
+                "Cleaned KPLHIV",
+                cleaned_kplhiv,
+                mask_identifiers=mask_identifiers,
+                config=manager,
+                header_only=False,
+            )
+            cleaned_wb.save(cleaned_data_path)
+            cleaned_wb.close()
+            del cleaned_wb
+
+        # Stream XML rows into master (and cleaned_data if newly created) concurrently (zlib releases GIL)
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(
+                inject_sheet_xml_bytes,
+                master_path,
+                "Cleaned Register",
+                register_xml_bytes,
+                total_reg_rows,
+                last_reg_col,
+            )
+            f2 = (
+                None
+                if reuse_cleaned
+                else pool.submit(
+                    inject_sheet_xml_bytes,
+                    cleaned_data_path,
+                    "Cleaned Register",
+                    register_xml_bytes,
+                    total_reg_rows,
+                    last_reg_col,
+                )
+            )
+            f1.result()
+            if f2 is not None:
+                f2.result()
+        del register_xml_bytes
+    elif not reuse_cleaned:
         cleaned_wb = openpyxl.Workbook(write_only=True)
         export_dataframe_sheet(
             cleaned_wb,
@@ -370,15 +406,16 @@ def build_reporting_package(
         del cleaned_wb
 
     dqa_path = out_dir / f"03_DQA_Exceptions_{pop_str}.xlsx"
-    dqa_wb = openpyxl.Workbook()
-    if dqa_wb.active is not None:
-        dqa_wb.remove(dqa_wb.active)
-    export_dqa_exceptions_sheet(
-        dqa_wb, "DQA Exceptions", exceptions_df=dqa_exceptions_df, config=manager
-    )
-    dqa_wb.save(dqa_path)
-    dqa_wb.close()
-    del dqa_wb
+    if not (reuse_static_workbooks and dqa_path.exists()):
+        dqa_wb = openpyxl.Workbook()
+        if dqa_wb.active is not None:
+            dqa_wb.remove(dqa_wb.active)
+        export_dqa_exceptions_sheet(
+            dqa_wb, "DQA Exceptions", exceptions_df=dqa_exceptions_df, config=manager
+        )
+        dqa_wb.save(dqa_path)
+        dqa_wb.close()
+        del dqa_wb
 
     # Standalone Age x Sex Disaggregation workbook per D-039
     disagg_path: Path | None = None
@@ -401,8 +438,29 @@ def build_reporting_package(
         del disagg_wb
 
     # 4. Assemble ZIP Package
+    if progress_callback:
+        progress_callback(85.0, "Compressing modular reporting files into ZIP archive...")
     zip_path = out_dir / f"DATAFLOW_Package_{pop_str}_{period_str}.zip"
     zip_compression = zipfile.ZIP_STORED if is_large else zipfile.ZIP_DEFLATED
+    extra_wb_path: Path | None = None
+    if extra_sheets and pop_str == "CONSOLIDATED":
+        extra_wb_path = out_dir / f"05_Consolidation_Audit_{pop_str}_{period_str}.xlsx"
+        extra_wb = openpyxl.Workbook()
+        if extra_wb.active is not None:
+            extra_wb.remove(extra_wb.active)
+        for extra_name, extra_df in extra_sheets.items():
+            if isinstance(extra_df, pd.DataFrame) and not extra_df.empty:
+                export_dataframe_sheet(
+                    extra_wb,
+                    extra_name[:31],
+                    extra_df,
+                    mask_identifiers=False,
+                    config=manager,
+                )
+        extra_wb.save(extra_wb_path)
+        extra_wb.close()
+        del extra_wb
+
     with zipfile.ZipFile(zip_path, "w", compression=zip_compression) as zf:
         zf.write(master_path, arcname=master_path.name)
         zf.write(summary_only_path, arcname=summary_only_path.name)
@@ -410,8 +468,10 @@ def build_reporting_package(
         zf.write(dqa_path, arcname=dqa_path.name)
         if disagg_path and disagg_path.exists():
             zf.write(disagg_path, arcname=disagg_path.name)
+        if extra_wb_path and extra_wb_path.exists():
+            zf.write(extra_wb_path, arcname=extra_wb_path.name)
 
-    return {
+    res_paths = {
         "master_workbook": master_path,
         "summary_workbook": summary_only_path,
         "cleaned_data_workbook": cleaned_data_path,
@@ -419,3 +479,6 @@ def build_reporting_package(
         "disaggregation_workbook": disagg_path if disagg_path else master_path,
         "zip_package": zip_path,
     }
+    if extra_wb_path and extra_wb_path.exists():
+        res_paths["consolidation_audit_workbook"] = extra_wb_path
+    return res_paths

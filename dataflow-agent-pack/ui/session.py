@@ -89,6 +89,10 @@ def init_session_state() -> None:
         "active_page": "Upload Data",
         "analytics_context": None,
         "theme_mode": "light",
+        "kp_processing_mode": "INDIVIDUAL",
+        "consolidated_uploads": {},
+        "consolidated_validation_report": None,
+        "consolidation_audit": None,
     }
 
     for key, val in defaults.items():
@@ -112,11 +116,17 @@ def reset_session() -> None:
     """
     purge_temporary_storage()
 
-    # Invalidate runner in-memory cache if imported
+    # Invalidate runner & consolidation validation caches if imported
     try:
         from core.runner import clear_pipeline_cache
 
         clear_pipeline_cache()
+    except (ImportError, AttributeError):
+        pass
+    try:
+        from core.consolidation import clear_consolidation_validation_cache
+
+        clear_consolidation_validation_cache()
     except (ImportError, AttributeError):
         pass
 
@@ -130,13 +140,29 @@ def reset_session() -> None:
     st.session_state["period_mode"] = None
     st.session_state["population_explicitly_selected"] = False
     st.session_state["period_explicitly_selected"] = False
-    for k in ["sel_target_population", "sel_reporting_period", "cohort_file_uploader"]:
+    for k in [
+        "sel_target_population",
+        "sel_reporting_period",
+        "cohort_file_uploader",
+        "kp_mode_selector_radio",
+        "cons_upload_FSW",
+        "cons_upload_MSM",
+        "cons_upload_PWID",
+        "cons_upload_TG",
+        "cons_upload_VP",
+    ]:
         if k in st.session_state:
             del st.session_state[k]
+    st.session_state["kp_processing_mode"] = "INDIVIDUAL"
+    st.session_state["consolidated_uploads"] = {}
+    st.session_state["consolidated_validation_report"] = None
+    st.session_state["consolidation_audit"] = None
     st.session_state["block_on_critical"] = False
     st.session_state["mask_identifiers"] = False
     st.session_state["pipeline_result"] = None
     st.session_state["stage_timings"] = {}
+    st.session_state["activity_logs"] = []
+    st.session_state["overall_progress"] = 0.0
     st.session_state["progress_state"] = {}
     st.session_state["dqa_reviewed"] = False
     st.session_state["dashboard_viewed"] = False

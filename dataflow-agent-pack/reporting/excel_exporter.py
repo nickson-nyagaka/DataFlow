@@ -141,13 +141,15 @@ def export_summary_sheet(
 
             # Column dimensions
             col_letter = get_column_letter(c)
-            width = config.dimensions.col_width_keys if c <= 3 else config.dimensions.col_width_data
+            is_key_col = c <= (4 if "key_vulnerable_population_type" in layout_spec.all_columns[:5] else 3)
+            width = config.dimensions.col_width_keys if is_key_col else config.dimensions.col_width_data
             ws.column_dimensions[col_letter].width = width
 
         col_idx = end_col + 1
 
     total_cols = col_idx - 1
     num_data_rows = len(summary_df)
+    key_col_count = 4 if "key_vulnerable_population_type" in layout_spec.all_columns[:5] else 3
 
     # 4. Write Data Rows (Row 3 to Row 2 + num_data_rows)
     for r_idx in range(num_data_rows):
@@ -156,37 +158,37 @@ def export_summary_sheet(
             col_name = layout_spec.all_columns[c_idx - 1]
             val = summary_df.at[r_idx, col_name] if col_name in summary_df.columns else 0
 
-            # Ensure demographic columns (County, SR Name, Region) are in UPPERCASE
-            if c_idx <= 3 and isinstance(val, str) and val != "(MISSING)":
+            # Ensure key columns (County, SR Name, Region[, Typology]) are in UPPERCASE
+            if c_idx <= key_col_count and isinstance(val, str) and val != "(MISSING)":
                 val = val.upper()
 
             # Formatting
             cell = ws.cell(row=row_num, column=c_idx, value=val)
             cell.font = body_font
             cell.border = thin_border
-            cell.alignment = align_left if c_idx <= 3 else align_center
+            cell.alignment = align_left if c_idx <= key_col_count else align_center
 
     # 5. Write TOTAL Row
     total_row_num = 3 + num_data_rows
 
-    # Merge columns 1 to 3 for "TOTAL"
+    # Merge key columns for "TOTAL"
     ws.merge_cells(
         start_row=total_row_num,
         start_column=1,
         end_row=total_row_num,
-        end_column=3,
+        end_column=key_col_count,
     )
     cell_tot_label = ws.cell(row=total_row_num, column=1, value="TOTAL")
     cell_tot_label.alignment = align_center
 
-    for c_idx in range(1, 4):
+    for c_idx in range(1, key_col_count + 1):
         c_cell = ws.cell(row=total_row_num, column=c_idx)
         c_cell.font = total_font
         c_cell.fill = total_fill
         c_cell.border = thin_border
 
-    # Dynamic openpyxl formulas for columns 4 to total_cols
-    for c_idx in range(4, total_cols + 1):
+    # Dynamic openpyxl formulas for numeric columns
+    for c_idx in range(key_col_count + 1, total_cols + 1):
         col_letter = get_column_letter(c_idx)
         if num_data_rows > 0:
             formula = f"=SUM({col_letter}3:{col_letter}{total_row_num - 1})"

@@ -146,36 +146,64 @@ def render_exports() -> None:
         with col_stat3:
             st.metric("Cohort Records", f"{result.total_cohort:,}")
 
+    # Seed initial export bundle cache for current result so switching back is instant
+    init_bundle_key = (
+        f"_export_bundle_{result.input_file_hash}_{result.population}_"
+        f"{(result.period_mode or '').upper()}_{mask_ident}"
+    )
+    if init_bundle_key not in st.session_state and result.package_paths:
+        st.session_state[init_bundle_key] = (
+            result.summary_df,
+            result.package_paths,
+            result.display_analytics,
+        )
+
     # Regenerate reporting packages if selected period differs from active result's period
     if selected_period != (result.period_mode or "").upper():
+        bundle_key = (
+            f"_export_bundle_{result.input_file_hash}_{result.population}_"
+            f"{selected_period}_{mask_ident}"
+        )
+        if bundle_key in st.session_state:
+            new_summary_df, new_package_paths, new_disp = st.session_state[bundle_key]
+            result.period_mode = selected_period
+            result.summary_df = new_summary_df
+            result.package_paths = new_package_paths
+            result.display_analytics = new_disp
+            st.session_state["pipeline_result"] = result
+            st.session_state["period_mode"] = selected_period
+            st.rerun()
+
         with st.spinner(f"Generating analytics and reporting packages for {result.population} ({selected_period})..."):
             from analytics.demographics import compute_kpi_demographic_summary
             from analytics.display_summary import compute_display_analytics
             from reporting.package_builder import build_reporting_package
             from reporting.summary_builder import build_export_summary
 
-            new_summary_df = build_export_summary(
-                cleaned_register=result.cleaned_register,
-                cleaned_kplhiv=result.cleaned_kplhiv,
-                population=result.population,
-                period_mode=selected_period,
-            )
-            new_kpi_summary_df = compute_kpi_demographic_summary(
-                result.cleaned_register,
-                population=result.population,
-                period_mode=selected_period,
-            )
-            dqa_exc_df = result.dqa_results.exceptions_df if result.dqa_results else None
-            new_package_paths = build_reporting_package(
-                cleaned_register=result.cleaned_register,
-                cleaned_kplhiv=result.cleaned_kplhiv,
-                population=result.population,
-                period_mode=selected_period,
-                dqa_exceptions_df=dqa_exc_df,
-                input_file_hash=result.input_file_hash,
-                config_hash=result.config_hash,
-                mask_identifiers=mask_ident,
-            )
+            summary_cache_key = f"_summary_{result.population}_{selected_period}"
+            if summary_cache_key in st.session_state:
+                new_summary_df = st.session_state[summary_cache_key]
+            else:
+                new_summary_df = build_export_summary(
+                    cleaned_register=result.cleaned_register,
+                    cleaned_kplhiv=result.cleaned_kplhiv,
+                    population=result.population,
+                    period_mode=selected_period,
+                    precomputed_analytics=getattr(result, "precomputed_analytics", None),
+                )
+                st.session_state[summary_cache_key] = new_summary_df
+
+            kpi_cache_key = f"_kpi_{result.population}_{selected_period}"
+            if kpi_cache_key in st.session_state:
+                new_kpi_summary_df = st.session_state[kpi_cache_key]
+            else:
+                new_kpi_summary_df = compute_kpi_demographic_summary(
+                    result.cleaned_register,
+                    population=result.population,
+                    period_mode=selected_period,
+                )
+                st.session_state[kpi_cache_key] = new_kpi_summary_df
+
             new_disp = compute_display_analytics(
                 summary_df=new_summary_df,
                 reg_analyzed=result.cleaned_register,
@@ -187,6 +215,31 @@ def render_exports() -> None:
                 kpi_summary_df=new_kpi_summary_df,
                 dqa_results=result.dqa_results,
             )
+
+            dqa_exc_df = result.dqa_results.exceptions_df if result.dqa_results else None
+            extra_sheets = None
+            if str(result.population).upper() == "CONSOLIDATED":
+                extra_sheets = {}
+                if new_disp.get("typology_breakdown"):
+                    import pandas as _pd
+                    extra_sheets["Typology_Summary"] = _pd.DataFrame(new_disp["typology_breakdown"])
+                if getattr(result, "consolidation_audit", None) is not None:
+                    extra_sheets["Consolidation_Audit"] = result.consolidation_audit.to_dataframe()
+
+            new_package_paths = build_reporting_package(
+                cleaned_register=result.cleaned_register,
+                cleaned_kplhiv=result.cleaned_kplhiv,
+                population=result.population,
+                period_mode=selected_period,
+                dqa_exceptions_df=dqa_exc_df,
+                input_file_hash=result.input_file_hash,
+                config_hash=result.config_hash,
+                mask_identifiers=mask_ident,
+                extra_sheets=extra_sheets,
+                precomputed_summary=new_summary_df,
+                reuse_static_workbooks=True,
+            )
+            st.session_state[bundle_key] = (new_summary_df, new_package_paths, new_disp)
             result.period_mode = selected_period
             result.summary_df = new_summary_df
             result.package_paths = new_package_paths
@@ -196,6 +249,13 @@ def render_exports() -> None:
             st.rerun()
 
     st.divider()
+    if str(result.population).upper() == "CONSOLIDATED":
+        st.info(
+            "**Consolidated Multi-Typology KP Output:** All generated workbooks and ZIP archives are labeled "
+            "`CONSOLIDATED` (covering FSW, MSM, PWID, TG, and VP) and include `Typology_Summary` & "
+            "`Consolidation_Audit` tabs.",
+            icon="🧩",
+        )
     st.success("**Ready for Export:** Your reporting package has been successfully generated.", icon="🎉")
 
     # 5. Download Options
