@@ -1,11 +1,11 @@
 """Multi-typology KP dataset validation and consolidation engine.
 
-Supports the optional Consolidated KP workflow combining all five typology
-workbooks (FSW, MSM, PWID, TG, VP) while leaving the individual single-file
-workflow untouched.
+Supports the optional Consolidated KP workflow combining 2 to 5 typology
+workbooks (FSW, MSM, PWID, TG, VP) implemented in a region while leaving the
+individual single-file workflow untouched.
 
 Strict structural validation ensures:
-- All 5 typologies are present before processing unlocks.
+- At least 2 selected KP typologies are present before processing unlocks.
 - Register worksheet exists with exactly 337 columns matching the canonical
   19 demographic + 6 x 53 monthly encounter header structure (no intra-block
   duplicates, blank headers, or column swaps).
@@ -41,6 +41,7 @@ from core.template_schema import (
 )
 
 CONSOLIDATION_TYPOLOGIES: tuple[str, ...] = ("FSW", "MSM", "PWID", "TG", "VP")
+MIN_CONSOLIDATION_TYPOLOGIES = 2
 EXPECTED_REGISTER_COLUMNS = 337
 EXPECTED_KPLHIV_COLUMNS = 72
 HEADER_SKIPROWS = 2
@@ -79,13 +80,16 @@ class ConsolidationValidationError(ProcessingStageError):
     """Raised when one or more workbooks fail multi-typology structural validation."""
 
     def __init__(self, message: str, remediation: str = "") -> None:
+        action = remediation or "Inspect the structural validation table and fix failing worksheets."
         super().__init__(
-            stage=1,
-            stage_name="Multi-Typology Structural Validation",
-            step="Consolidated Intake Gate",
-            message=message,
-            remediation=remediation,
+            stage="Stage 1: Ingestion & Validation",
+            operation="Multi-Typology Consolidation",
+            problem=message,
+            recommended_action=action,
         )
+        self.message = message
+        self.remediation = action
+        self.technical_detail = ""
 
 
 @dataclass
@@ -121,6 +125,8 @@ class ConsolidationValidationReport:
     cross_file_issues: list[str] = field(default_factory=list)
     validation_table_rows: list[dict[str, Any]] = field(default_factory=list)
     blocking_reasons: list[str] = field(default_factory=list)
+    selected_typologies: list[str] = field(default_factory=list)
+    omitted_typologies: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -157,10 +163,15 @@ class ConsolidationAudit:
     duplicate_handling_policy: str
     provenance_counts: dict[str, int] = field(default_factory=dict)
     typology_distribution: dict[str, int] = field(default_factory=dict)
+    included_typologies: list[str] = field(default_factory=list)
+    omitted_typologies: list[str] = field(default_factory=list)
 
     def to_dataframe(self) -> pd.DataFrame:
         rows = []
-        for typ in CONSOLIDATION_TYPOLOGIES:
+        active_order = self.included_typologies or [
+            t for t in CONSOLIDATION_TYPOLOGIES if t in self.per_typology
+        ]
+        for typ in active_order:
             st_item = self.per_typology.get(typ)
             if not st_item:
                 continue
@@ -180,10 +191,15 @@ class ConsolidationAudit:
                     "KPLHIV Duplicate UIC Rows": st_item.kplhiv_duplicate_uics,
                 }
             )
+        scope_label = (
+            f"{len(self.per_typology)} workbooks ({', '.join(active_order)})"
+            if active_order
+            else f"{len(self.per_typology)} workbooks"
+        )
         rows.append(
             {
                 "Source Typology": "TOTAL / CONSOLIDATED",
-                "Workbook File": f"{len(self.per_typology)} workbooks",
+                "Workbook File": scope_label,
                 "Register Sheet": "RECONCILED" if self.register_reconciled else "MISMATCH",
                 "Register Raw Rows": self.total_register_raw,
                 "Register Blank Excluded": self.total_register_blank_excluded,
@@ -696,21 +712,71 @@ def validate_single_consolidation_workbook(
     return ds_res
 
 
+def resolve_active_consolidation_typologies(
+    files_by_typology: dict[str, tuple[str, bytes] | None],
+    selected_typologies: list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    """Resolves active KP typologies in canonical order for 2-5 dataset consolidation."""
+    if selected_typologies is not None:
+        normalized = [str(t).strip().upper() for t in selected_typologies if str(t).strip()]
+        unknown = [t for t in normalized if t not in CONSOLIDATION_TYPOLOGIES]
+        if unknown:
+            raise ConsolidationValidationError(
+                message=f"Unsupported KP typology selection: {', '.join(unknown)}.",
+                remediation=f"Choose typologies from: {', '.join(CONSOLIDATION_TYPOLOGIES)}.",
+            )
+        selected_set = set(normalized)
+        return [t for t in CONSOLIDATION_TYPOLOGIES if t in selected_set]
+
+    return [
+        t
+        for t in CONSOLIDATION_TYPOLOGIES
+        if (files_by_typology.get(t) is not None and bool(files_by_typology[t][1]))
+        or (t in files_by_typology and files_by_typology[t] is not None)
+    ]
+
+
+def build_consolidated_file_label(
+    included_typologies: list[str] | tuple[str, ...] | None,
+) -> str:
+    """Returns canonical filename tag for Consolidated outputs (all 5 vs regional subset)."""
+    if not included_typologies:
+        return "CONSOLIDATED"
+    normalized = {str(t).strip().upper() for t in included_typologies if str(t).strip()}
+    ordered = [t for t in CONSOLIDATION_TYPOLOGIES if t in normalized]
+    if not ordered or len(ordered) == len(CONSOLIDATION_TYPOLOGIES):
+        return "CONSOLIDATED"
+    return "CONSOLIDATED_" + "_".join(ordered)
+
+
 def validate_consolidation_workbooks(
     files_by_typology: dict[str, tuple[str, bytes] | None],
+    selected_typologies: list[str] | tuple[str, ...] | None = None,
 ) -> ConsolidationValidationReport:
-    """Validates all five KP typology workbooks (FSW, MSM, PWID, TG, VP) together."""
+    """Validates 2 to 5 selected KP typology workbooks (subset of FSW, MSM, PWID, TG, VP)."""
+    target_typologies = resolve_active_consolidation_typologies(
+        files_by_typology, selected_typologies=selected_typologies
+    )
+    omitted_typologies = [t for t in CONSOLIDATION_TYPOLOGIES if t not in target_typologies]
+
     datasets: dict[str, DatasetValidationResult] = {}
     table_rows: list[dict[str, Any]] = []
     blocking_reasons: list[str] = []
-    all_uploaded = all(
+
+    if len(target_typologies) < MIN_CONSOLIDATION_TYPOLOGIES:
+        blocking_reasons.append(
+            f"At least {MIN_CONSOLIDATION_TYPOLOGIES} KP typology workbooks are required for Consolidated Mode "
+            f"(selected/uploaded: {len(target_typologies)}). Use Individual Mode to process a single typology."
+        )
+
+    all_uploaded = len(target_typologies) >= MIN_CONSOLIDATION_TYPOLOGIES and all(
         (files_by_typology.get(t) is not None and bool(files_by_typology[t][1]))
-        for t in CONSOLIDATION_TYPOLOGIES
+        for t in target_typologies
     )
 
     present_items = {
         t: files_by_typology[t]
-        for t in CONSOLIDATION_TYPOLOGIES
+        for t in target_typologies
         if files_by_typology.get(t) and files_by_typology[t][1]
     }
     validated_present: dict[str, DatasetValidationResult] = {}
@@ -722,14 +788,14 @@ def validate_consolidation_workbooks(
                     t: pool.submit(validate_single_consolidation_workbook, fbytes, fname, t)
                     for t, (fname, fbytes) in present_items.items()
                 }
-                for t in CONSOLIDATION_TYPOLOGIES:
+                for t in target_typologies:
                     if t in futures:
                         validated_present[t] = futures[t].result()
         else:
             for t, (fname, fbytes) in present_items.items():
                 validated_present[t] = validate_single_consolidation_workbook(fbytes, fname, t)
 
-    for typ in CONSOLIDATION_TYPOLOGIES:
+    for typ in target_typologies:
         if typ in validated_present:
             ds_res = validated_present[typ]
         else:
@@ -810,36 +876,15 @@ def validate_consolidation_workbooks(
             }
         )
 
-    # Cross-file structural compatibility verification across all 5 passed workbooks
-    cross_issues: list[str] = []
-    if all_uploaded and all(d.passed for d in datasets.values()):
-        ref_typ = CONSOLIDATION_TYPOLOGIES[0]
-        ref_reg_headers = datasets[ref_typ].register_result.normalized_headers
-        ref_kpl_headers = datasets[ref_typ].kplhiv_result.normalized_headers
-        for typ in CONSOLIDATION_TYPOLOGIES[1:]:
-            reg_h = datasets[typ].register_result.normalized_headers
-            if reg_h != ref_reg_headers:
-                diffs = [
-                    i + 1
-                    for i, (a, b) in enumerate(zip(ref_reg_headers, reg_h))
-                    if a != b
-                ]
-                cross_issues.append(
-                    f"Cross-file Register compatibility mismatch between {ref_typ} and {typ} at column(s) {diffs[:5]}."
-                )
-            kpl_h = datasets[typ].kplhiv_result.normalized_headers
-            kpl_diffs = [
-                i + 1
-                for i, (a, b) in enumerate(zip(ref_kpl_headers, kpl_h))
-                if a != b and i not in {29, 67, 68, 69, 70}
-            ]
-            if kpl_diffs:
-                cross_issues.append(
-                    f"Cross-file KPLHIV compatibility mismatch between {ref_typ} and {typ} at column(s) {kpl_diffs[:5]}."
-                )
-
+    # Cross-file structural compatibility verification across all active passed workbooks
+    cross_issues = _cross_check_validation_datasets(datasets, ordered_typologies=target_typologies)
     blocking_reasons.extend(cross_issues)
-    all_passed = all_uploaded and all(d.passed for d in datasets.values()) and not cross_issues
+    all_passed = (
+        len(target_typologies) >= MIN_CONSOLIDATION_TYPOLOGIES
+        and all_uploaded
+        and all(d.passed for d in datasets.values())
+        and not cross_issues
+    )
 
     return ConsolidationValidationReport(
         all_uploaded=all_uploaded,
@@ -848,6 +893,8 @@ def validate_consolidation_workbooks(
         cross_file_issues=cross_issues,
         validation_table_rows=table_rows,
         blocking_reasons=blocking_reasons,
+        selected_typologies=target_typologies,
+        omitted_typologies=omitted_typologies,
     )
 
 
@@ -862,13 +909,19 @@ def _count_duplicate_uics(df: pd.DataFrame, candidates: tuple[str, ...]) -> int:
 
 def _cross_check_validation_datasets(
     datasets: dict[str, DatasetValidationResult],
+    ordered_typologies: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
     cross_issues: list[str] = []
-    if len(datasets) == len(CONSOLIDATION_TYPOLOGIES) and all(d.passed for d in datasets.values()):
-        ref_typ = CONSOLIDATION_TYPOLOGIES[0]
+    order = (
+        [t for t in ordered_typologies if t in datasets]
+        if ordered_typologies is not None
+        else [t for t in CONSOLIDATION_TYPOLOGIES if t in datasets]
+    )
+    if len(order) >= MIN_CONSOLIDATION_TYPOLOGIES and all(datasets[t].passed for t in order):
+        ref_typ = order[0]
         ref_reg_headers = datasets[ref_typ].register_result.normalized_headers
         ref_kpl_headers = datasets[ref_typ].kplhiv_result.normalized_headers
-        for typ in CONSOLIDATION_TYPOLOGIES[1:]:
+        for typ in order[1:]:
             reg_h = datasets[typ].register_result.normalized_headers
             if reg_h != ref_reg_headers:
                 diffs = [
@@ -896,31 +949,51 @@ def consolidate_kp_workbooks(
     files_by_typology: dict[str, tuple[str, bytes]],
     validation_report: ConsolidationValidationReport | None = None,
     progress_callback: Callable[[float, str], None] | None = None,
+    selected_typologies: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, ConsolidationAudit]:
-    """Combines all 5 validated KP workbooks in a single parallel pass per workbook.
+    """Combines 2 to 5 validated KP workbooks in a single parallel pass per workbook.
 
     Matches `OPTMIZED_MERGING.ipynb` Cells 3-9 while eliminating redundant Excel re-reads:
-    - Opens each typology workbook ONCE with calamine (concurrently across 5 typologies),
+    - Opens each selected typology workbook ONCE with calamine (concurrently across uploaded typologies),
       validating Register (337 cols) & KPLHIV (72 cols) and building clean DataFrames
       from the same in-memory row buffer.
     - Preserves `_source_typology` and `_source_file` provenance without overwriting
       valid dataset `key_vulnerable_population_type` values (e.g., FFX / TRU).
     """
+    explicit_selection = (
+        selected_typologies
+        if selected_typologies is not None
+        else (validation_report.selected_typologies if validation_report and validation_report.selected_typologies else None)
+    )
+    active_typologies = resolve_active_consolidation_typologies(
+        files_by_typology, selected_typologies=explicit_selection
+    )
+    omitted_typologies = [t for t in CONSOLIDATION_TYPOLOGIES if t not in active_typologies]
+
+    if len(active_typologies) < MIN_CONSOLIDATION_TYPOLOGIES:
+        raise ConsolidationValidationError(
+            message=(
+                f"Consolidated Mode requires at least {MIN_CONSOLIDATION_TYPOLOGIES} KP typology "
+                f"workbooks (received {len(active_typologies)})."
+            ),
+            remediation="Upload 2 to 5 KP typology workbooks (from FSW, MSM, PWID, TG, VP), or use Individual Mode for 1 dataset.",
+        )
+
     missing = [
-        t for t in CONSOLIDATION_TYPOLOGIES
+        t for t in active_typologies
         if not files_by_typology.get(t) or not files_by_typology[t][1]
     ]
     if missing:
         raise ConsolidationValidationError(
             message=f"Missing required KP workbook(s): {', '.join(missing)}.",
-            remediation="Upload all five KP typology workbooks (FSW, MSM, PWID, TG, VP).",
+            remediation=f"Upload all selected KP typology workbooks ({', '.join(active_typologies)}).",
         )
 
     if validation_report is not None and not validation_report.all_passed:
         raise ConsolidationValidationError(
             message="Multi-typology structural validation failed: "
             + " | ".join(validation_report.blocking_reasons[:5]),
-            remediation="Inspect the five-dataset validation table and fix all failing worksheets before processing.",
+            remediation="Inspect the validation table and fix all failing worksheets before processing.",
         )
 
     def _load_one(typ: str) -> tuple[str, DatasetValidationResult, tuple[pd.DataFrame, int, int] | None, tuple[pd.DataFrame, int, int] | None]:
@@ -930,40 +1003,42 @@ def consolidate_kp_workbooks(
         )
         return typ, ds_res, reg_b, kpl_b
 
+    total_active = len(active_typologies)
+    active_desc = ", ".join(active_typologies)
     if progress_callback:
-        progress_callback(10.0, "Reading & validating FSW, MSM, PWID, TG, and VP workbooks...")
+        progress_callback(10.0, f"Reading & validating {total_active} KP workbooks ({active_desc})...")
 
     loaded: dict[str, tuple[DatasetValidationResult, tuple[pd.DataFrame, int, int] | None, tuple[pd.DataFrame, int, int] | None]] = {}
-    max_workers = min(len(CONSOLIDATION_TYPOLOGIES), os.cpu_count() or 2, 5)
+    max_workers = min(total_active, os.cpu_count() or 2, 5)
     if max_workers > 1:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futs = [pool.submit(_load_one, typ) for typ in CONSOLIDATION_TYPOLOGIES]
+            futs = [pool.submit(_load_one, typ) for typ in active_typologies]
             done_cnt = 0
             for fut in as_completed(futs):
                 typ, ds_res, reg_b, kpl_b = fut.result()
                 loaded[typ] = (ds_res, reg_b, kpl_b)
                 done_cnt += 1
                 if progress_callback:
-                    pct = 10.0 + (done_cnt / len(CONSOLIDATION_TYPOLOGIES)) * 65.0
+                    pct = 10.0 + (done_cnt / total_active) * 65.0
                     progress_callback(
                         pct,
-                        f"Loaded {typ} ({ds_res.register_result.row_count:,} Register / {ds_res.kplhiv_result.row_count:,} KPLHIV) [{done_cnt}/5]...",
+                        f"Loaded {typ} ({ds_res.register_result.row_count:,} Register / {ds_res.kplhiv_result.row_count:,} KPLHIV) [{done_cnt}/{total_active}]...",
                     )
     else:
-        for idx, typ in enumerate(CONSOLIDATION_TYPOLOGIES, start=1):
+        for idx, typ in enumerate(active_typologies, start=1):
             _, ds_res, reg_b, kpl_b = _load_one(typ)
             loaded[typ] = (ds_res, reg_b, kpl_b)
             if progress_callback:
-                pct = 10.0 + (idx / len(CONSOLIDATION_TYPOLOGIES)) * 65.0
+                pct = 10.0 + (idx / total_active) * 65.0
                 progress_callback(
                     pct,
-                    f"Loaded {typ} ({ds_res.register_result.row_count:,} Register / {ds_res.kplhiv_result.row_count:,} KPLHIV) [{idx}/5]...",
+                    f"Loaded {typ} ({ds_res.register_result.row_count:,} Register / {ds_res.kplhiv_result.row_count:,} KPLHIV) [{idx}/{total_active}]...",
                 )
 
-    datasets = {t: loaded[t][0] for t in CONSOLIDATION_TYPOLOGIES}
-    cross_issues = _cross_check_validation_datasets(datasets)
+    datasets = {t: loaded[t][0] for t in active_typologies}
+    cross_issues = _cross_check_validation_datasets(datasets, ordered_typologies=active_typologies)
     blocking: list[str] = []
-    for t in CONSOLIDATION_TYPOLOGIES:
+    for t in active_typologies:
         ds = datasets[t]
         if not ds.passed:
             for ws_res in (ds.register_result, ds.kplhiv_result):
@@ -973,7 +1048,7 @@ def consolidate_kp_workbooks(
     if blocking:
         raise ConsolidationValidationError(
             message="Multi-typology structural validation failed: " + " | ".join(blocking[:5]),
-            remediation="Inspect the five-dataset validation table and fix all failing worksheets before processing.",
+            remediation="Inspect the structural validation table and fix all failing worksheets before processing.",
         )
 
     reg_frames: list[pd.DataFrame] = []
@@ -987,7 +1062,7 @@ def consolidate_kp_workbooks(
     total_kpl_blank = 0
     total_kpl_ret = 0
 
-    for typ in CONSOLIDATION_TYPOLOGIES:
+    for typ in active_typologies:
         fname, _ = files_by_typology[typ]
         ds_val, reg_b, kpl_b = loaded[typ]
         assert reg_b is not None and kpl_b is not None
@@ -1033,18 +1108,22 @@ def consolidate_kp_workbooks(
         total_kpl_ret += kpl_ret_cnt
 
     if progress_callback:
-        progress_callback(85.0, "Aligning 337 Register & 72 KPLHIV columns across all 5 datasets...")
+        progress_callback(85.0, f"Aligning 337 Register & 72 KPLHIV columns across {total_active} datasets...")
 
-    # Notebook Cell 9: positional column alignment across all 5 datasets
-    # Reference PWID clean_names column names (index 4 in CONSOLIDATION_TYPOLOGIES order?
-    # Use canonical positional columns from PWID if 337/72, matching FSW=MSM=TG=VP=PWID.columns).
-    ref_reg_cols = list(reg_frames[CONSOLIDATION_TYPOLOGIES.index("PWID")].columns)
+    # Notebook Cell 9: positional column alignment across uploaded datasets
+    # Preserve exact PWID Register and VP KPLHIV column names when present, falling back to canonical schema.
+    reg_ref_idx = active_typologies.index("PWID") if "PWID" in active_typologies else 0
+    ref_reg_cols = list(reg_frames[reg_ref_idx].columns)
     for df in reg_frames:
         df.columns = ref_reg_cols
         df["_source_typology"] = df.attrs["_source_typology"]
         df["_source_file"] = df.attrs["_source_file"]
 
-    ref_kpl_cols = list(kpl_frames[CONSOLIDATION_TYPOLOGIES.index("VP")].columns)
+    if "VP" in active_typologies:
+        ref_kpl_cols = list(kpl_frames[active_typologies.index("VP")].columns)
+    else:
+        dedup_canonical_kpl = _pandas_dedup_headers(list(KPLHIV_HEADERS))
+        ref_kpl_cols = list(clean_names(pd.DataFrame(columns=dedup_canonical_kpl)).columns)
     for df in kpl_frames:
         df.columns = ref_kpl_cols
         df["_source_typology"] = df.attrs["_source_typology"]
@@ -1109,6 +1188,8 @@ def consolidate_kp_workbooks(
         ),
         provenance_counts={str(k): int(v) for k, v in provenance_counts.items()},
         typology_distribution={str(k): int(v) for k, v in typ_dist.items()},
+        included_typologies=list(active_typologies),
+        omitted_typologies=omitted_typologies,
     )
 
     return consolidated_register, consolidated_kplhiv, audit

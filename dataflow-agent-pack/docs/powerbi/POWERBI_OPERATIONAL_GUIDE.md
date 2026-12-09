@@ -12,10 +12,10 @@ Outputs are written to `runtime/exports/PowerBI/Latest/`:
 
 ## 2. Managing Programme Targets
 
-1. Navigate to **Configuration** (under KP for `KVP_Targets.xlsx`, or AYP for `AGYW_Targets.xlsx`).
-2. Download the approved template (`KVP_Targets_Template.xlsx` / `AGYW_Targets_Template.xlsx`).
+1. Navigate to **Export Reports → Publish to Power BI → Power BI Dashboard Targets** (or **Configuration**, under KP for `KVP_Targets.xlsx`, or AYP for `AGYW_Targets.xlsx`).
+2. Download the approved template (`KVP_Targets_Template.xlsx` / `AGYW_Targets_Template.xlsx`, sourced from `reference/TARGETS KVP.xlsx` and `reference/TARGETS AGYW.xlsx`).
 3. Populate targets preserving the exact 7-column schema (`region`, `county`, `sr_name`, `key_vulnerable_population_type_`, `DP_Target`, `HTS_Target`, `PrEP_Target`) on sheet `kvp_tag` (KVP) or `AGYW TAG` (AGYW).
-4. Upload and click **Validate & Replace**. Valid uploads replace the active file immediately; invalid uploads are rejected without altering the active file.
+4. Upload and click **Validate & Replace Active Targets**. Valid uploads replace the active file in `runtime/exports/PowerBI/Targets/` immediately and mirror to OneDrive `DataFlow_PowerBI/Targets/` when available; invalid uploads are rejected without altering the active file.
 
 ## 3. Power BI Desktop Manual Refresh & Source Path Verification
 

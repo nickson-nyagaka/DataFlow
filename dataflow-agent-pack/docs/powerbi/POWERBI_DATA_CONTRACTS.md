@@ -28,12 +28,12 @@ Individual KP typologies (FSW, MSM, PWID, TG, VP), Q1/Q2 KVP runs, and age/sex d
 
 ## 3. Summary Excel Contracts
 
-- **KVP (`KVP_Summary.xlsx`):**
-  - Reuses the exact `CONSOLIDATED_Summary` worksheet structure from `reporting/excel_exporter.py` (`semester_consolidated` in `config/reporting/excel_templates.yaml`).
-  - **PBIX Visual-Verified Columns:** `county`, `sr_name`, `region`, `key_vulnerable_population_type`, `TotalCohort`, `Total_KPLHIV`, `Suppressed`, plus all existing Q1/Q2/SEM indicator columns.
-- **AGYW (`AGYW_Summary.xlsx`):**
-  - Reuses the exact `Summary_AGYW` flat summary workbook (`Sheet1`, Row 1 group headers `DEMOGRAPHICS` / `INT_TRACKER SUMMARY` / `PLHIV SUMMARY`, Row 2 column headers `County`, `SR Name`, `Region`, `TotalCohort`, `TotalPE`, age brackets, indicators, PLHIV columns).
-  - **PBIX Visual-Verified Columns:** `sr_name` (mapped from `SR Name` in Power Query), `TotalCohort`, `TotalPE`, `Total_PLHIV`, `Suppressed`, `Contacted`, `Visited`, `STI_Screened`, `TB_Screened`, `Received_condom`.
+Power BI summary workbooks use a dedicated **flat single-header-row layout** (Row 1 headers only, zero merged cells, zero `TOTAL` footer rows), leaving DataFlow's grouped Service Summary workbooks completely unchanged.
+
+- **KVP (`KVP_Summary.xlsx`, sheet `CONSOLIDATED_Summary`, 66 columns):**
+  - Exact column order: `region`, `sr_name`, `county`, `key_vulnerable_population_type`, `Below 15`, `15-19`, `20-24`, `25+`, `TotalCohort`, `HTSQ1`, `HTSQ2`, `HTS_SEM`, `HTS_SEM_ANY`, `HTS_Negative`, `HTS_Negative_Q2`, `HTS_Negative_SEM`, `HTS_Positive`, `HTS_Positive_Q2`, `Total_KPLHIV`, `Suppressed`, `HTS_Positive_SEM`, `DefinedPackage_Q1`, `DefinedPackage_Q2`, `DefinedPackage_SEM`, `TestedPositive_Q1`, `TestedPositive_Q2`, `TestedPositive_SEM`, `New_on_ART`, `New_on_ART_Q2`, `New_on_ART_SEM`, `CurrentArt_Q1`, `CurrentArt_Q2`, `CurrentArt_SEM`, `ReceivedCondom_Q1`, `ReceivedCondom_Q2`, `ReceivedCondom_SEM`, `STISCREENEDQ_1`, `STISCREENEDQ_2`, `STI_SCREENED_SEM`, `STIDiagnosid_Q1`, `STI_DIAGNOSED_Q2`, `STI_DIAGNOSED_SEM`, `STItreated_Q1`, `STI_TREATED_Q2`, `STI_TREATED_SEM`, `TB_SCREENED_Q1`, `TB_SCREENED_Q2`, `TB_SCREENED_SEM`, `PeerEducation_Q1`, `PeerEducation_Q2`, `PeerEducation_SEM`, `HE_RRC_Q1`, `HE_RRC_Q2`, `HE_RRC_SEM`, `PREP_Q1`, `PREP_Q2`, `PREP_SEM`, `NSP_Q1`, `NSP_Q2`, `NSP_SEM`, `total_condoms_Q1`, `total_condoms_Q2`, `total_condoms_SEM`, `total_nsp_Q1`, `total_nsp_Q2`, `total_nsp_SEM`.
+- **AGYW (`AGYW_Summary.xlsx`, sheet `Sheet1`, 23 columns):**
+  - Exact column order: `index`, `county`, `sr_name`, `region`, `TotalCohort`, `TotalPE`, `New_ART`, `ON_ART`, `TotalPositive`, `HTS`, `STI_Screened`, `TB_Screened`, `SRHinfo`, `SafeBehavior`, `PeerEducation`, `Received_condom`, `PREP`, `DefinedPackage`, `Total_PLHIV`, `ONART`, `Suppressed`, `Contacted`, `Visited`.
 
 ---
 
@@ -72,7 +72,7 @@ Each dataset writes its own manifest (`KVP_manifest.json` or `AGYW_manifest.json
   "publication_timestamp": "ISO-8601 UTC",
   "source_processing_session_id": "input_file_hash / session_id",
   "validation_status": "passed",
-  "application_version": "DATAFLOW v1.0.5",
+  "application_version": "DATAFLOW v1.0.6",
   "register_row_count": 0,
   "summary_dimensions": {"rows": 0, "columns": 0},
   "indicator_count": 0,

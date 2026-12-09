@@ -24,6 +24,7 @@ from core.powerbi.metadata import (
     compute_file_sha256,
     verify_file_sha256,
 )
+from core.version import get_app_version_label
 
 logger = logging.getLogger("dataflow.powerbi.publisher")
 
@@ -124,6 +125,9 @@ def _verify_file_set(
 
     if manifest.dataset != expected_dataset:
         return False, None, f"Manifest dataset mismatch: {manifest.dataset} != {expected_dataset}"
+
+    if str(getattr(manifest, "artifact_kind", "published")).strip().lower() != "published":
+        return False, None, f"Refusing non-published artifact kind: {manifest.artifact_kind!r}"
 
     reg_rec = manifest.files.get("register")
     sum_rec = manifest.files.get("summary")
@@ -304,6 +308,33 @@ def recover_incomplete_publication(
     )
 
 
+_DISALLOWED_DEFAULT_SOURCES: tuple[str, ...] = (
+    "default",
+    "template",
+    "seed",
+    "startup",
+    "background",
+    "bootstrap",
+    "auto_copy",
+)
+
+
+def _is_disallowed_source_or_session(
+    publication_source: str,
+    session_id: str,
+    is_default_template: bool,
+) -> bool:
+    if is_default_template:
+        return True
+    src_l = (publication_source or "").strip().lower()
+    sess_l = (session_id or "").strip().lower()
+    if any(tok in src_l for tok in _DISALLOWED_DEFAULT_SOURCES):
+        return True
+    if sess_l in ("", "default", "template", "seed", "default_template"):
+        return True
+    return False
+
+
 def publish_staged_files(
     dataset: str,
     paths: PowerBIPaths,
@@ -317,10 +348,14 @@ def publish_staged_files(
     indicator_count: int,
     stage_fn: Callable[[Path, Path, Path], None],
     validate_fn: Callable[[Path, Path], None] | None = None,
-    application_version: str = "DATAFLOW v1.0.5",
+    application_version: str | None = None,
     mask_identifiers: bool = False,
     publication_id: str | None = None,
     replacer: Callable[[Path, Path], None] = _replace_file,
+    allow_replace_existing: bool = True,
+    publication_source: str = "authorized_pipeline_publication",
+    replacement_reason: str | None = None,
+    is_default_template: bool = False,
 ) -> PublicationResult:
     """Executes the full staged, locked, journaled publication workflow for a dataset.
 
@@ -331,12 +366,41 @@ def publish_staged_files(
         stage_fn: Callable(staging_dir, staged_register_path, staged_summary_path) writing both files.
         validate_fn: Optional callable(staged_register_path, staged_summary_path) raising on invalid output.
         replacer: File replacement callable (injectable for lock/crash testing).
+        allow_replace_existing: Must be True to replace an existing valid Latest/ publication.
+        publication_source: Originating workflow identifier for audit provenance.
+        replacement_reason: Human-readable reason logged on replacement.
+        is_default_template: Guards against accidental writes of default/template datasets to Latest/.
     """
     ds = normalize_dataset(dataset)
     paths.ensure_directories()
     ds_paths = paths.for_dataset(ds)
     pub_id = publication_id or f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
     journal = PublicationJournal(ds, ds_paths.journal_file)
+
+    if _is_disallowed_source_or_session(publication_source, source_processing_session_id, is_default_template):
+        logger.warning(
+            "Blocked unauthorized default/template write into %s Latest/ (source=%s, session=%s)",
+            ds,
+            publication_source,
+            source_processing_session_id,
+        )
+        journal.append(
+            publication_id=pub_id,
+            state=JournalState.OVERWRITE_BLOCKED,
+            operation="publish",
+            detail=(
+                f"Blocked default/template or invalid source '{publication_source}' "
+                f"(session='{source_processing_session_id}')"
+            ),
+            extra={"source": publication_source},
+        )
+        raise PublicationError(
+            f"Refusing to write default or template dataset into {ds} Latest/ "
+            f"(source='{publication_source}').",
+            dataset=ds,
+            publication_id=pub_id,
+            rolled_back=False,
+        )
 
     with DatasetLock(
         dataset=ds,
@@ -372,11 +436,38 @@ def publish_staged_files(
             )
 
         prev_pub_id = prev_manifest.publication_id if prev_manifest else None
+        if prev_ok and prev_pub_id is not None and not allow_replace_existing:
+            logger.warning(
+                "Blocked unapproved overwrite of valid %s Latest/ (%s) from source=%s",
+                ds,
+                prev_pub_id,
+                publication_source,
+            )
+            journal.append(
+                publication_id=pub_id,
+                state=JournalState.OVERWRITE_BLOCKED,
+                operation="publish",
+                previous_publication_id=prev_pub_id,
+                detail=f"Blocked unapproved replacement of existing {ds} Latest/ ({prev_pub_id})",
+                extra={"source": publication_source, "reason": replacement_reason or "unapproved"},
+            )
+            raise PublicationError(
+                f"Replacing existing published {ds} Latest/ dataset ({prev_pub_id}) requires explicit approval.",
+                dataset=ds,
+                publication_id=pub_id,
+                rolled_back=False,
+            )
+
+        resolved_reason = replacement_reason or (
+            "user_approved_replacement" if prev_pub_id is not None else "initial_publication"
+        )
 
         journal.append(
             publication_id=pub_id,
             state=JournalState.LOCK_ACQUIRED,
             previous_publication_id=prev_pub_id,
+            detail=resolved_reason,
+            extra={"source": publication_source},
         )
 
         staging_dir = ds_paths.staging_dir / pub_id
@@ -414,11 +505,17 @@ def publish_staged_files(
                 publication_id=pub_id,
                 source_processing_session_id=source_processing_session_id,
                 validation_status="passed",
-                application_version=application_version,
+                application_version=application_version or get_app_version_label(),
                 register_row_count=register_row_count,
                 summary_dimensions=summary_dimensions,
                 indicator_count=indicator_count,
                 mask_identifiers=mask_identifiers,
+                artifact_kind="published",
+                publication_source=publication_source,
+                replacement_reason=resolved_reason,
+                approved_replacement=True,
+                previous_publication_id=prev_pub_id,
+                source_powerbi_root=str(paths.root.resolve()),
                 files={
                     "register": PublicationFileRecord(
                         filename=staged_reg.name,
@@ -546,6 +643,22 @@ def publish_staged_files(
             publication_id=pub_id,
             state=JournalState.COMPLETED,
             previous_publication_id=prev_pub_id,
+            detail=resolved_reason,
+            extra={
+                "source": publication_source,
+                "reason": resolved_reason,
+                "rows": register_row_count,
+                "root": str(paths.root.resolve()),
+            },
+        )
+        logger.info(
+            "Published %s %s to Latest/ (%d rows, source=%s, reason=%s, prev=%s)",
+            ds,
+            pub_id,
+            register_row_count,
+            publication_source,
+            resolved_reason,
+            prev_pub_id,
         )
         shutil.rmtree(staging_dir, ignore_errors=True)
 

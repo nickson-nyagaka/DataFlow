@@ -91,7 +91,9 @@ def test_kvp_readiness_rejects_non_sem_periods(period: str) -> None:
 
 
 def test_publish_kvp_pipeline_result_end_to_end(tmp_path: Path) -> None:
-    settings = PowerBISettings()
+    od_dir = tmp_path / "OneDrive"
+    od_dir.mkdir()
+    settings = PowerBISettings(onedrive_override_path=str(od_dir), onedrive_poll_interval_seconds=0.1)
     paths, _ = resolve_powerbi_paths(export_dir=tmp_path, powerbi_settings=settings)
     res = _make_mock_kvp_result()
 
@@ -109,9 +111,16 @@ def test_publish_kvp_pipeline_result_end_to_end(tmp_path: Path) -> None:
     assert (ds_paths.historical_dir / pub.publication_id / "KVP_Register.csv").is_file()
     assert (ds_paths.historical_dir / pub.publication_id / "KVP_Summary.xlsx").is_file()
 
-    # Verify summary sheet name and structure preserved
-    wb = openpyxl.load_workbook(ds_paths.latest_summary, read_only=True)
+    # Verify flat single-header-row Power BI summary structure
+    from core.powerbi import KVP_POWERBI_SUMMARY_COLUMNS
+
+    wb = openpyxl.load_workbook(ds_paths.latest_summary, read_only=False)
     assert "CONSOLIDATED_Summary" in wb.sheetnames
+    ws = wb["CONSOLIDATED_Summary"]
+    assert len(ws.merged_cells.ranges) == 0
+    rows = list(ws.iter_rows(values_only=True))
+    assert list(rows[0]) == list(KVP_POWERBI_SUMMARY_COLUMNS)
+    assert len(rows) == 2
     wb.close()
 
     manifest = PublicationManifest.from_file(ds_paths.latest_manifest)
@@ -150,11 +159,11 @@ def test_kvp_validators_reject_invalid_schemas_and_cross_file_mismatch(tmp_path:
         )
 
 
-def test_kvp_allows_duplicate_uics_while_surfacing_readiness_warning() -> None:
+def test_kvp_allows_duplicate_uics_without_readiness_warning() -> None:
     dup_res = _make_mock_kvp_result(rows=3, cohort_override=2)
     readiness = check_kvp_publish_readiness(dup_res)
     assert readiness.ready is True
-    assert any("duplicate or blank UIC" in w for w in readiness.warnings)
+    assert not any("duplicate" in w.lower() for w in readiness.warnings)
     validate_kvp_cross_file(
         dup_res.cleaned_register,
         dup_res.summary_df,
@@ -165,7 +174,9 @@ def test_kvp_allows_duplicate_uics_while_surfacing_readiness_warning() -> None:
 
 
 def test_kvp_publish_drops_duplicate_uics_from_exported_csv(tmp_path: Path) -> None:
-    settings = PowerBISettings()
+    od_dir = tmp_path / "OneDrive"
+    od_dir.mkdir()
+    settings = PowerBISettings(onedrive_override_path=str(od_dir), onedrive_poll_interval_seconds=0.1)
     paths, _ = resolve_powerbi_paths(export_dir=tmp_path, powerbi_settings=settings)
     dup_res = _make_mock_kvp_result(rows=3, cohort_override=2)
     dup_res.cleaned_register["kp_vp_unique_identifier_code"] = ["UIC-001", "uic-001 ", "UIC-002"]

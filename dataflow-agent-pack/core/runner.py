@@ -305,6 +305,8 @@ def run_full_pipeline(
             config_hash=config_hash,
             mask_identifiers=mask_identifiers,
             provisional_indicators=provisional_indicators,
+            precomputed_summary=summary_df,
+            precomputed_kpi=kpi_summary_df,
         )
         pm.update_progress("reporting", 85.0, "Packaging modular ZIP files and generating SHA-256 manifest...")
         stage_timings["reporting"] = round(time.perf_counter() - t0, 3)
@@ -462,19 +464,23 @@ def run_consolidated_pipeline(
     progress_callback: Callable[[str, float, str], None] | None = None,
     stage_callback: Callable[[str, str, float, str, str | None], None] | None = None,
     overall_callback: Callable[[float, str], None] | None = None,
+    selected_typologies: list[str] | tuple[str, ...] | None = None,
 ) -> PipelineResult:
     """Executes the full 5-stage pipeline for Consolidated Multi-Typology KP datasets.
 
-    Combines FSW, MSM, PWID, TG, and VP workbooks via `core.consolidation`,
-    evaluates indicators strictly via `analytics.consolidated` (OPTMIZED_MERGING.ipynb),
-    runs the standard 19-rule DQA engine, and assembles clearly-labeled
-    CONSOLIDATED reporting packages.
+    Combines 2 to 5 selected typology workbooks (FSW, MSM, PWID, TG, VP) via
+    `core.consolidation`, evaluates indicators strictly via `analytics.consolidated`
+    (OPTMIZED_MERGING.ipynb), runs the standard 19-rule DQA engine, and assembles
+    clearly-labeled CONSOLIDATED reporting packages.
     """
     from analytics.consolidated import run_consolidated_analytics
     from core.consolidation import (
         CONSOLIDATION_TYPOLOGIES,
+        MIN_CONSOLIDATION_TYPOLOGIES,
+        ConsolidationValidationError,
+        build_consolidated_file_label,
         consolidate_kp_workbooks,
-        validate_consolidation_workbooks,
+        resolve_active_consolidation_typologies,
     )
 
     if progress_callback is None and (stage_callback is not None or overall_callback is not None):
@@ -505,15 +511,34 @@ def run_consolidated_pipeline(
 
     pm = ProgressManager(callback=progress_callback)
 
+    active_typologies = resolve_active_consolidation_typologies(
+        files_by_typology, selected_typologies=selected_typologies
+    )
+    if len(active_typologies) < MIN_CONSOLIDATION_TYPOLOGIES:
+        raise ConsolidationValidationError(
+            message=(
+                f"Consolidated Mode requires at least {MIN_CONSOLIDATION_TYPOLOGIES} KP typology "
+                f"workbooks (received {len(active_typologies)})."
+            ),
+            remediation="Select and upload 2 to 5 KP typology workbooks, or use Individual Mode for 1 dataset.",
+        )
+
     hasher = hashlib.sha256()
     file_names: list[str] = []
-    for typ in CONSOLIDATION_TYPOLOGIES:
-        fname, fbytes = files_by_typology[typ]
+    for typ in active_typologies:
+        entry = files_by_typology.get(typ)
+        if not entry or not entry[1]:
+            raise ConsolidationValidationError(
+                message=f"Missing required KP workbook for selected typology '{typ}'.",
+                remediation=f"Upload the {typ} workbook before running consolidation.",
+            )
+        fname, fbytes = entry
         file_names.append(f"{typ}:{fname}")
         hasher.update(typ.encode("utf-8"))
         hasher.update(hashlib.sha256(fbytes).hexdigest().encode("utf-8"))
     file_hash = hasher.hexdigest()
-    combined_file_name = "CONSOLIDATED_KP (" + ", ".join(CONSOLIDATION_TYPOLOGIES) + ")"
+    combined_file_name = "CONSOLIDATED_KP (" + ", ".join(active_typologies) + ")"
+    file_label = build_consolidated_file_label(active_typologies)
 
     cfg_hash = compute_config_hash(
         population,
@@ -532,16 +557,23 @@ def run_consolidated_pipeline(
 
     try:
         # Stage 1: Single-Pass Parallel Multi-Typology Validation & Consolidation
-        pm.start_stage("ingestion", "Validating and consolidating FSW, MSM, PWID, TG & VP workbooks...")
+        pm.start_stage(
+            "ingestion",
+            f"Validating and consolidating {', '.join(active_typologies)} workbooks...",
+        )
         t0 = time.perf_counter()
         reg_raw, kp_raw, audit = consolidate_kp_workbooks(
             files_by_typology=files_by_typology,
+            selected_typologies=active_typologies,
             progress_callback=lambda pct, msg: pm.update_progress("ingestion", pct, msg),
         )
         stage_timings["ingestion"] = round(time.perf_counter() - t0, 3)
         pm.complete_stage(
             "ingestion",
-            f"Consolidated {len(reg_raw):,} Register & {len(kp_raw):,} KPLHIV records across 5 typologies",
+            (
+                f"Consolidated {len(reg_raw):,} Register & {len(kp_raw):,} KPLHIV records "
+                f"across {len(active_typologies)} typologies ({', '.join(active_typologies)})"
+            ),
             metrics={
                 "register_rows": len(reg_raw),
                 "kplhiv_rows": len(kp_raw),
@@ -628,7 +660,9 @@ def run_consolidated_pipeline(
                 "Consolidation_Audit": audit.to_dataframe(),
             },
             precomputed_summary=summary_df,
+            precomputed_kpi=kpi_summary_df,
             progress_callback=lambda pct, msg: pm.update_progress("reporting", pct, msg),
+            file_label=file_label,
         )
         stage_timings["reporting"] = round(time.perf_counter() - t0, 3)
         pm.complete_stage(
@@ -667,6 +701,10 @@ def run_consolidated_pipeline(
         display_analytics["consolidation_reconciled"] = (
             audit.register_reconciled and audit.kplhiv_reconciled
         )
+        display_analytics["included_typologies"] = list(active_typologies)
+        display_analytics["omitted_typologies"] = [
+            t for t in CONSOLIDATION_TYPOLOGIES if t not in active_typologies
+        ]
         display_analytics["source_files"] = file_names
 
         ts = datetime.now(UTC).isoformat()
@@ -705,12 +743,9 @@ def run_consolidated_pipeline(
     except Exception as exc:
         if isinstance(exc, ProcessingStageError):
             raise
-        raise ProcessingStageError(
-            stage=1,
-            stage_name="Consolidated Pipeline Execution",
-            step="Multi-Typology Consolidation",
+        raise ConsolidationValidationError(
             message=str(exc),
-            remediation="Verify all five KP workbooks match the 337/72 template schemas and retry.",
+            remediation="Verify all selected KP workbooks match the 337/72 template schemas and retry.",
         ) from exc
 
 

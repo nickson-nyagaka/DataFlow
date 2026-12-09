@@ -11,6 +11,13 @@ from core.config_models import (
     load_settings_config,
 )
 from core.exceptions import ConfigValidationError
+from core.powerbi.metadata import PublicationManifest
+from core.version import (
+    APP_VERSION,
+    get_app_version,
+    get_app_version_label,
+    get_version_tag,
+)
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 
@@ -242,3 +249,29 @@ reporting:
             assert str(p) in str(exc.value)
         finally:
             p.unlink()
+
+
+def test_version_helpers_and_manifest_sync(tmp_path: Path):
+    """Verifies centralized application version helpers and manifest default match v1.0.6."""
+    cfg = load_settings_config(CONFIG_DIR / "settings.yaml")
+    assert cfg.version == APP_VERSION == "1.0.6"
+    assert get_app_version() == "1.0.6"
+    assert get_version_tag() == "v1.0.6"
+    assert get_app_version_label() == "DATAFLOW v1.0.6"
+
+    custom_settings = tmp_path / "settings.yaml"
+    custom_settings.write_text('app_name: "DATAFLOW"\nversion: "v1.2.3"\n', encoding="utf-8")
+    assert get_app_version(custom_settings) == "1.2.3"
+    assert get_version_tag(custom_settings) == "v1.2.3"
+    assert get_app_version_label(custom_settings) == "DATAFLOW v1.2.3"
+
+    manifest = PublicationManifest(
+        dataset="KVP",
+        population="Consolidated KVP",
+        reporting_period="SEM",
+        reporting_year=2026,
+        publication_id="pub-test-ver",
+        source_processing_session_id="sess-test",
+        register_row_count=0,
+    )
+    assert manifest.application_version == "DATAFLOW v1.0.6"

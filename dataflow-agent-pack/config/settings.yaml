@@ -1,5 +1,5 @@
 app_name: "DATAFLOW"
-version: "0.1.0"
+version: "1.0.6"
 max_upload_size_mb: 200
 block_on_critical_dqa: false
 mask_identifiers_by_default: false
@@ -13,4 +13,5 @@ powerbi:
   onedrive_override_path: null
   onedrive_sync_timeout_seconds: 30
   onedrive_poll_interval_seconds: 1.0
+  dashboard_pbix_path: "KPI DASHBOARD.pbix"
 

@@ -1,3 +1,5 @@
 """AYP (Adolescents and Young People / AGYW) Module for DATAFLOW."""
 
-__version__ = "1.0.0"
+from core.version import get_app_version
+
+__version__ = get_app_version()

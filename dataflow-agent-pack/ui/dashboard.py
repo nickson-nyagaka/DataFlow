@@ -566,10 +566,12 @@ def render_dashboard() -> None:
     if str(population).upper() == "CONSOLIDATED" and typ_breakdown:
         st.divider()
         with _section_container("consolidated_typology_section"):
+            included_typs = disp.get("included_typologies") or []
+            typs_note = f" Active regional typologies: {', '.join(included_typs)}." if included_typs else ""
             st.subheader("🧩 Consolidated Multi-Typology Breakdown")
             st.caption(
                 "Combined KP results disaggregated across typologies using the OPTMIZED_MERGING.ipynb "
-                "methodology (PWID NSP-gated; non-PWID exempt from NSP)."
+                f"methodology (PWID NSP-gated; non-PWID exempt from NSP).{typs_note}"
             )
             tb_df = append_typology_total_row(pd.DataFrame(typ_breakdown))
             styled_tb = style_table_with_total_row(tb_df)

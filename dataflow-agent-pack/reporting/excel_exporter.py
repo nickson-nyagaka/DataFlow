@@ -239,6 +239,7 @@ def export_age_sex_disaggregation_sheet(
     population: str = "TG",
     period_mode: str = "Q1",
     config: ExcelTemplateConfig | None = None,
+    precomputed_kpi: pd.DataFrame | None = None,
 ) -> openpyxl.worksheet.worksheet.Worksheet:
     """Renders the typology-aware KPI Indicators by Age and Sex table.
 
@@ -255,9 +256,13 @@ def export_age_sex_disaggregation_sheet(
     else:
         ws = workbook.create_sheet(title=sheet_name)
 
-    # Compute KPI Demographic DataFrame
-    kpi_df = compute_kpi_demographic_summary(
-        register_df, population=population, period_mode=period_mode
+    # Compute KPI Demographic DataFrame (or reuse precomputed result)
+    kpi_df = (
+        precomputed_kpi
+        if precomputed_kpi is not None
+        else compute_kpi_demographic_summary(
+            register_df, population=population, period_mode=period_mode
+        )
     )
 
     header_font_white = Font(name=config.fonts.header, size=config.fonts.size, bold=True, color="FFFFFF")
@@ -343,12 +348,11 @@ def export_age_sex_disaggregation_sheet(
     total_col_indices = {def_end, hts_end, prep_end}
 
     # Rows 3+ Data Rows
-    for r_i, (_, row) in enumerate(kpi_df.iterrows(), start=3):
+    for r_i, row in enumerate(kpi_df.itertuples(index=False, name=None), start=3):
         is_even = (r_i % 2 == 0)
         for c_idx in range(1, total_cols + 1):
             cell = ws.cell(r_i, c_idx)
-            val = row.iloc[c_idx - 1]
-            cell.value = val
+            cell.value = row[c_idx - 1]
             cell.border = thin_border
             if is_even:
                 cell.fill = fill_zebra

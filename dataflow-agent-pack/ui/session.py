@@ -90,6 +90,7 @@ def init_session_state() -> None:
         "analytics_context": None,
         "theme_mode": "light",
         "kp_processing_mode": "INDIVIDUAL",
+        "consolidated_selected_typologies": ["FSW", "MSM", "PWID", "TG", "VP"],
         "consolidated_uploads": {},
         "consolidated_validation_report": None,
         "consolidation_audit": None,
@@ -150,10 +151,16 @@ def reset_session() -> None:
         "cons_upload_PWID",
         "cons_upload_TG",
         "cons_upload_VP",
+        "cons_sel_FSW",
+        "cons_sel_MSM",
+        "cons_sel_PWID",
+        "cons_sel_TG",
+        "cons_sel_VP",
     ]:
         if k in st.session_state:
             del st.session_state[k]
     st.session_state["kp_processing_mode"] = "INDIVIDUAL"
+    st.session_state["consolidated_selected_typologies"] = ["FSW", "MSM", "PWID", "TG", "VP"]
     st.session_state["consolidated_uploads"] = {}
     st.session_state["consolidated_validation_report"] = None
     st.session_state["consolidation_audit"] = None

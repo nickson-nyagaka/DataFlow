@@ -188,7 +188,36 @@ def render_processing() -> None:
     mask_ident = st.session_state.get("mask_identifiers", False)
     kp_mode = st.session_state.get("kp_processing_mode", "INDIVIDUAL")
     cons_uploads = st.session_state.get("consolidated_uploads") or {}
-    has_consolidated = kp_mode == "CONSOLIDATED" and len(cons_uploads) == 5
+    from core.consolidation import (
+        CONSOLIDATION_TYPOLOGIES,
+        MIN_CONSOLIDATION_TYPOLOGIES,
+        resolve_active_consolidation_typologies,
+    )
+
+    selected_cons_typs = st.session_state.get("consolidated_selected_typologies")
+    if kp_mode == "CONSOLIDATED":
+        active_cons_typs = (
+            [
+                t
+                for t in CONSOLIDATION_TYPOLOGIES
+                if t in {str(x).strip().upper() for x in selected_cons_typs}
+            ]
+            if selected_cons_typs
+            else resolve_active_consolidation_typologies(cons_uploads)
+        )
+        active_cons_uploads = {
+            t: cons_uploads[t]
+            for t in active_cons_typs
+            if t in cons_uploads and cons_uploads[t] and cons_uploads[t][1]
+        }
+        has_consolidated = (
+            len(active_cons_typs) >= MIN_CONSOLIDATION_TYPOLOGIES
+            and len(active_cons_uploads) == len(active_cons_typs)
+        )
+    else:
+        active_cons_typs = []
+        active_cons_uploads = {}
+        has_consolidated = False
 
     prior_result = st.session_state.get("pipeline_result")
     if prior_result is not None:
@@ -197,11 +226,10 @@ def render_processing() -> None:
         invalidate_prior = False
         if has_consolidated:
             import hashlib
-            from core.consolidation import CONSOLIDATION_TYPOLOGIES
 
             h_cons = hashlib.sha256()
-            for typ in CONSOLIDATION_TYPOLOGIES:
-                _, fbytes = cons_uploads[typ]
+            for typ in active_cons_typs:
+                _, fbytes = active_cons_uploads[typ]
                 h_cons.update(typ.encode("utf-8"))
                 h_cons.update(hashlib.sha256(fbytes).hexdigest().encode("utf-8"))
             cons_hash = h_cons.hexdigest()
@@ -220,7 +248,7 @@ def render_processing() -> None:
 
     if has_consolidated:
         population = "CONSOLIDATED"
-        file_name = "CONSOLIDATED_KP (FSW, MSM, PWID, TG, VP)"
+        file_name = "CONSOLIDATED_KP (" + ", ".join(active_cons_typs) + ")"
 
     if not population:
         for p_cand in ["PWID", "MSM", "TG", "VP", "FSW"]:
@@ -488,9 +516,12 @@ def render_processing() -> None:
             if has_consolidated:
                 from core.runner import run_consolidated_pipeline
 
-                log_event("[PIPELINE] Initiating Consolidated Multi-Typology KP execution (FSW, MSM, PWID, TG, VP)...")
+                log_event(
+                    f"[PIPELINE] Initiating Consolidated Multi-Typology KP execution ({', '.join(active_cons_typs)})..."
+                )
                 result = run_consolidated_pipeline(
-                    files_by_typology=cons_uploads,
+                    files_by_typology=active_cons_uploads,
+                    selected_typologies=active_cons_typs,
                     period_mode=period_mode,
                     mask_identifiers=mask_ident,
                     stage_callback=stage_callback,

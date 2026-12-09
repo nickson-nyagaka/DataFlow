@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +74,20 @@ def _check_files_readable(reg_path: Path, sum_path: Path) -> tuple[bool, str]:
     return True, "OK"
 
 
+_VERIFIED_HISTORY_CACHE: dict[
+    tuple[str, int, int, int, int, int, int, bool],
+    HistoricalVersionRecord,
+] = {}
+
+
+def _stat_pair(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
 def verify_historical_version(
     dataset: str,
     publication_id: str,
@@ -87,6 +102,29 @@ def verify_historical_version(
     h_reg = hist_dir / ds_paths.latest_register.name
     h_sum = hist_dir / ds_paths.latest_summary.name
     h_man = hist_dir / ds_paths.latest_manifest.name
+
+    is_latest = publication_id == current_latest_pub_id
+    reg_st = _stat_pair(h_reg)
+    sum_st = _stat_pair(h_sum)
+    man_st = _stat_pair(h_man)
+    cache_key: tuple[str, int, int, int, int, int, int, bool] | None = None
+    if reg_st and sum_st and man_st:
+        max_mtime_ns = max(reg_st[1], sum_st[1], man_st[1])
+        # Only cache immutable versions older than 2s so rapid test mutations always re-verify SHA-256
+        if time.time_ns() - max_mtime_ns > 2_000_000_000:
+            cache_key = (
+                str(hist_dir),
+                reg_st[0],
+                reg_st[1],
+                sum_st[0],
+                sum_st[1],
+                man_st[0],
+                man_st[1],
+                is_latest,
+            )
+            cached = _VERIFIED_HISTORY_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
 
     ok_set, manifest, reason = _verify_file_set(h_reg, h_sum, h_man, ds)
     if not ok_set or manifest is None:
@@ -141,7 +179,7 @@ def verify_historical_version(
             manifest=manifest,
         )
 
-    return HistoricalVersionRecord(
+    rec = HistoricalVersionRecord(
         dataset=ds,
         publication_id=publication_id,
         publication_timestamp=manifest.publication_timestamp,
@@ -153,9 +191,14 @@ def verify_historical_version(
         integrity_valid=True,
         status_label="Valid",
         integrity_detail="Verified",
-        is_current_latest=(publication_id == current_latest_pub_id),
+        is_current_latest=is_latest,
         manifest=manifest,
     )
+    if cache_key is not None:
+        if len(_VERIFIED_HISTORY_CACHE) > 64:
+            _VERIFIED_HISTORY_CACHE.clear()
+        _VERIFIED_HISTORY_CACHE[cache_key] = rec
+    return rec
 
 
 def list_historical_publications(
@@ -360,21 +403,6 @@ def recover_missing_or_corrupted_latest(
     ds_paths = paths.for_dataset(ds)
     journal = PublicationJournal(ds, ds_paths.journal_file)
 
-    latest_ok, latest_manifest, latest_reason = _verify_file_set(
-        ds_paths.latest_register,
-        ds_paths.latest_summary,
-        ds_paths.latest_manifest,
-        ds,
-    )
-    if latest_ok and latest_manifest is not None:
-        return RecoveryResult(
-            dataset=ds,
-            recovered=False,
-            action_taken="already_valid",
-            restored_publication_id=latest_manifest.publication_id,
-            detail="Latest publication is intact and verified.",
-        )
-
     with DatasetLock(
         dataset=ds,
         lock_path=ds_paths.lock_file,
@@ -382,8 +410,30 @@ def recover_missing_or_corrupted_latest(
         operation="recover",
         stale_lock_seconds=settings.stale_lock_seconds,
     ):
+        latest_ok, latest_manifest, latest_reason = _verify_file_set(
+            ds_paths.latest_register,
+            ds_paths.latest_summary,
+            ds_paths.latest_manifest,
+            ds,
+        )
+        if latest_ok and latest_manifest is not None:
+            return RecoveryResult(
+                dataset=ds,
+                recovered=False,
+                action_taken="already_valid",
+                restored_publication_id=latest_manifest.publication_id,
+                detail="Latest publication is intact and verified.",
+            )
+
         records = list_historical_publications(ds, paths=paths)
-        valid_candidates = [r for r in records if r.integrity_valid]
+        valid_candidates = [
+            r
+            for r in records
+            if r.integrity_valid
+            and r.manifest is not None
+            and r.manifest.dataset == ds
+            and str(getattr(r.manifest, "artifact_kind", "published")).strip().lower() == "published"
+        ]
         if not valid_candidates:
             raise PublicationError(
                 f"Latest {ds} is missing or corrupted ({latest_reason}), and no valid historical "
@@ -410,6 +460,7 @@ def recover_missing_or_corrupted_latest(
             state=JournalState.RECOVERY_RESTORE,
             operation="recover",
             detail=f"Recovered missing/corrupted Latest ({latest_reason}) from {chosen.publication_id}",
+            extra={"source": "history_recovery", "reason": latest_reason},
         )
         return RecoveryResult(
             dataset=ds,

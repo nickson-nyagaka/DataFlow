@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from core.powerbi.config import PowerBIDataset
+from core.version import get_app_version_label
 
 _CHUNK_SIZE = 65536
 
@@ -66,11 +67,17 @@ class PublicationManifest(BaseModel):
     publication_timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     source_processing_session_id: str
     validation_status: str = "passed"
-    application_version: str = "DATAFLOW v1.0.5"
+    application_version: str = Field(default_factory=get_app_version_label)
     register_row_count: int = Field(ge=0)
     summary_dimensions: dict[str, int] = Field(default_factory=dict)
     indicator_count: int = Field(default=0, ge=0)
     mask_identifiers: bool = False
+    artifact_kind: str = "published"
+    publication_source: str = "authorized_pipeline_publication"
+    replacement_reason: str = "initial_publication"
+    approved_replacement: bool = True
+    previous_publication_id: str | None = None
+    source_powerbi_root: str = ""
     files: dict[str, PublicationFileRecord] = Field(default_factory=dict)
     onedrive_sync: OneDriveSyncRecord = Field(default_factory=OneDriveSyncRecord)
 
@@ -111,6 +118,7 @@ class JournalState(StrEnum):
     RECOVERY_REQUIRED = "RECOVERY_REQUIRED"
     MANUAL_RESTORE = "MANUAL_RESTORE"
     RECOVERY_RESTORE = "RECOVERY_RESTORE"
+    OVERWRITE_BLOCKED = "OVERWRITE_BLOCKED"
 
 
 TERMINAL_STATES: frozenset[JournalState] = frozenset(
@@ -122,6 +130,7 @@ TERMINAL_STATES: frozenset[JournalState] = frozenset(
         JournalState.RECOVERY_REQUIRED,
         JournalState.MANUAL_RESTORE,
         JournalState.RECOVERY_RESTORE,
+        JournalState.OVERWRITE_BLOCKED,
     }
 )
 

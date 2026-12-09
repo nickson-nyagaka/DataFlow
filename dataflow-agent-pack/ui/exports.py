@@ -11,9 +11,16 @@ Implements Master Brief §11, Decisions D-042 & D-043, and .agents/rule.md:
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-import streamlit as st
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if not sys.path or sys.path[0] != _ROOT:
+    if _ROOT in sys.path:
+        sys.path.remove(_ROOT)
+    sys.path.insert(0, _ROOT)
+
+import streamlit as st  # noqa: E402
 
 from core.override import OverrideManager
 from core.theme_tokens import (
@@ -23,6 +30,13 @@ from core.theme_tokens import (
     ROSE_400,
 )
 from core.workflow_manager import WorkflowStage
+from ui.download_helpers import (
+    ZIP_MIME,
+    existing_file_path,
+    format_file_size,
+    render_component_download_slot,
+    render_deferred_download_button,
+)
 from ui.period_cache import (
     get_cached_display_analytics,
     get_cached_period_kpi,
@@ -182,12 +196,29 @@ def render_exports() -> None:
         filtered_active_kplhiv=result.active_kplhiv,
     )
 
-    bundle_key = f"_export_bundle_{fp}_{result.population}_{selected_period}_{mask_ident}"
+    export_file_label = str(result.population).upper()
+    included_cons_typs: list[str] = []
+    omitted_cons_typs: list[str] = []
+    if export_file_label == "CONSOLIDATED":
+        from core.consolidation import CONSOLIDATION_TYPOLOGIES, build_consolidated_file_label
+
+        audit_obj = getattr(result, "consolidation_audit", None)
+        included_cons_typs = list(
+            getattr(audit_obj, "included_typologies", None)
+            or (getattr(result, "display_analytics", None) or {}).get("included_typologies")
+            or CONSOLIDATION_TYPOLOGIES
+        )
+        omitted_cons_typs = [
+            t for t in CONSOLIDATION_TYPOLOGIES if t not in included_cons_typs
+        ]
+        export_file_label = build_consolidated_file_label(included_cons_typs)
+
+    bundle_key = f"_export_bundle_{fp}_{export_file_label}_{selected_period}_{mask_ident}"
     if bundle_key in st.session_state:
         _, active_package_paths, _ = st.session_state[bundle_key]
     else:
         # Prepare lightweight standalone summary workbook without rebuilding full Master/ZIP
-        summary_wb_key = f"_export_summary_wb_{fp}_{result.population}_{selected_period}"
+        summary_wb_key = f"_export_summary_wb_{fp}_{export_file_label}_{selected_period}"
         if summary_wb_key not in st.session_state or not Path(st.session_state[summary_wb_key]).is_file():
             import openpyxl
 
@@ -197,7 +228,7 @@ def render_exports() -> None:
             manager = get_template_manager()
             layout = manager.get_layout_for(result.population, selected_period)
             s_name = manager.get_sheet_name_for(result.population, selected_period)
-            out_summary = Path("runtime/exports") / f"01_Summary_{result.population.upper()}_{selected_period}.xlsx"
+            out_summary = Path("runtime/exports") / f"01_Summary_{export_file_label}_{selected_period}.xlsx"
             out_summary.parent.mkdir(parents=True, exist_ok=True)
             wb = openpyxl.Workbook()
             if wb.active is not None:
@@ -215,9 +246,15 @@ def render_exports() -> None:
 
     st.divider()
     if str(result.population).upper() == "CONSOLIDATED":
+        typs_desc = ", ".join(included_cons_typs)
+        subset_note = (
+            f"; regional subset excluding {', '.join(omitted_cons_typs)}"
+            if omitted_cons_typs
+            else ""
+        )
         st.info(
-            "**Consolidated Multi-Typology KP Output:** All generated workbooks and ZIP archives are labeled "
-            "`CONSOLIDATED` (covering FSW, MSM, PWID, TG, and VP) and include `Typology_Summary` & "
+            f"**Consolidated Multi-Typology KP Output:** Workbooks and ZIP archives are labeled "
+            f"`{export_file_label}` (covering {typs_desc}{subset_note}) and include `Typology_Summary` & "
             "`Consolidation_Audit` tabs.",
             icon="🧩",
         )
@@ -265,7 +302,9 @@ def render_exports() -> None:
                     mask_identifiers=mask_ident,
                     extra_sheets=extra_sheets,
                     precomputed_summary=period_summary_df,
+                    precomputed_kpi=period_kpi_df,
                     reuse_static_workbooks=True,
+                    file_label=export_file_label,
                 )
                 st.session_state[bundle_key] = (period_summary_df, new_package_paths, period_disp)
                 st.rerun()
@@ -273,26 +312,21 @@ def render_exports() -> None:
     # 5. Download Options
     st.subheader("2. Primary Export Packages")
 
-    master_bytes = None
-    zip_bytes = None
+    master_file = existing_file_path(master_path)
+    zip_file = existing_file_path(zip_path)
 
     col_master, col_zip = st.columns(2)
 
     with col_master:
-        if master_path and Path(master_path).exists():
-            with open(master_path, "rb") as f:
-                master_bytes = f.read()
-
-            st.download_button(
+        if master_file is not None:
+            render_deferred_download_button(
                 label="📘 Download Master Excel Package (.xlsx)",
-                data=master_bytes,
-                file_name=Path(master_path).name,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                disabled=False,
-                type="primary",
-                use_container_width=True,
-                help="Consolidated all-in-one reporting package containing Summary, Cleaned Cohort, Cleaned KPLHIV, DQA Exceptions, and KPI Disaggregations.",
+                file_path=master_file,
+                file_name=master_file.name,
+                button_type="primary",
+                help_text="Consolidated all-in-one reporting package containing Summary, Cleaned Cohort, Cleaned KPLHIV, DQA Exceptions, and KPI Disaggregations.",
             )
+            st.caption(f"Ready on disk: `{master_file.name}` ({format_file_size(master_file)})")
         else:
             st.button(
                 f"📘 Generate {selected_period} Package Above to Download Master Excel",
@@ -301,20 +335,16 @@ def render_exports() -> None:
             )
 
     with col_zip:
-        if zip_path and Path(zip_path).exists():
-            with open(zip_path, "rb") as f:
-                zip_bytes = f.read()
-
-            st.download_button(
+        if zip_file is not None:
+            render_deferred_download_button(
                 label="🗜️ Download Modular ZIP Archive (.zip)",
-                data=zip_bytes,
-                file_name=Path(zip_path).name,
-                mime="application/zip",
-                disabled=False,
-                type="secondary",
-                use_container_width=True,
-                help="ZIP archive containing individual standalone workbooks for each reporting module.",
+                file_path=zip_file,
+                file_name=zip_file.name,
+                mime=ZIP_MIME,
+                button_type="secondary",
+                help_text="ZIP archive containing individual standalone workbooks for each reporting module.",
             )
+            st.caption(f"Ready on disk: `{zip_file.name}` ({format_file_size(zip_file)})")
         else:
             st.button(
                 f"🗜️ Generate {selected_period} Package Above to Download ZIP",
@@ -331,85 +361,51 @@ def render_exports() -> None:
     c1, c2 = st.columns(2)
     c3, _ = st.columns(2)
 
-    # Summary Report Workbook
-    summary_path = active_package_paths.get("summary_workbook")
-    disagg_path = active_package_paths.get("disaggregation_workbook")
-    cleaned_path = active_package_paths.get("cleaned_data_workbook")
+    summary_file = existing_file_path(active_package_paths.get("summary_workbook"))
+    disagg_file = existing_file_path(active_package_paths.get("disaggregation_workbook"))
+    cleaned_file = existing_file_path(active_package_paths.get("cleaned_data_workbook"))
     dqa_path = active_package_paths.get("dqa_workbook")
 
     with c1:
         st.markdown("**Service Summary Report**")
-        if summary_path and Path(summary_path).exists():
-            with open(summary_path, "rb") as f:
-                s_bytes = f.read()
-            st.download_button(
-                label="Download Service Summary (.xlsx) 📥",
-                data=s_bytes,
-                file_name=Path(summary_path).name,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="btn_summary_wb",
-                use_container_width=True,
-            )
-        elif master_bytes:
-            st.download_button(
-                label="Download Summary (from Master) 📥",
-                data=master_bytes,
-                file_name=f"Summary_Report_{result.population}_{selected_period}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="btn_summary_master",
-                use_container_width=True,
-            )
-        else:
-            st.button("Summary Unavailable", disabled=True, key="btn_summary_dis", use_container_width=True)
+        render_component_download_slot(
+            primary_path=summary_file,
+            primary_label="Download Service Summary (.xlsx) 📥",
+            primary_key="btn_summary_wb",
+            fallback_master_path=master_file,
+            fallback_label="Download Summary (from Master) 📥",
+            fallback_file_name=f"Summary_Report_{export_file_label}_{selected_period}.xlsx",
+            fallback_key="btn_summary_master",
+            unavailable_label="Summary Unavailable",
+            unavailable_key="btn_summary_dis",
+        )
 
     with c2:
         st.markdown("**Age & Sex Disaggregation Report**")
-        if disagg_path and Path(disagg_path).exists():
-            with open(disagg_path, "rb") as f:
-                d_bytes = f.read()
-            st.download_button(
-                label="Download Disaggregations (.xlsx) 📥",
-                data=d_bytes,
-                file_name=Path(disagg_path).name,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="btn_disagg_wb",
-                use_container_width=True,
-            )
-        elif master_bytes:
-            st.download_button(
-                label="Download Disaggregations (from Master) 📥",
-                data=master_bytes,
-                file_name=f"Disaggregations_{result.population}_{selected_period}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="btn_disagg_master",
-                use_container_width=True,
-            )
-        else:
-            st.button("Disaggregations Unavailable", disabled=True, key="btn_disagg_dis", use_container_width=True)
+        render_component_download_slot(
+            primary_path=disagg_file,
+            primary_label="Download Disaggregations (.xlsx) 📥",
+            primary_key="btn_disagg_wb",
+            fallback_master_path=master_file,
+            fallback_label="Download Disaggregations (from Master) 📥",
+            fallback_file_name=f"Disaggregations_{export_file_label}_{selected_period}.xlsx",
+            fallback_key="btn_disagg_master",
+            unavailable_label="Disaggregations Unavailable",
+            unavailable_key="btn_disagg_dis",
+        )
 
     with c3:
         st.markdown("**DQA Exceptions Workbook**")
-        dqa_file_candidate = None
-        if dqa_path and Path(dqa_path).exists():
-            dqa_file_candidate = Path(dqa_path)
-        else:
-            tmp_dqa = (
-                Path("runtime/temporary")
-                / f"dqa_exceptions_{result.population}_{result.period_mode}.xlsx"
-            )
-            if tmp_dqa.exists():
-                dqa_file_candidate = tmp_dqa
+        dqa_file_candidate = existing_file_path(dqa_path) or existing_file_path(
+            Path("runtime/temporary") / f"dqa_exceptions_{result.population}_{result.period_mode}.xlsx"
+        )
 
-        if dqa_file_candidate and dqa_file_candidate.exists():
-            with open(dqa_file_candidate, "rb") as f:
-                dqa_bytes = f.read()
-            st.download_button(
+        if dqa_file_candidate is not None:
+            render_deferred_download_button(
                 label="Download DQA Exceptions (.xlsx) 📥",
-                data=dqa_bytes,
+                file_path=dqa_file_candidate,
                 file_name=dqa_file_candidate.name,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key="btn_dqa_always",
-                use_container_width=True,
             )
         else:
             st.button(
@@ -424,131 +420,40 @@ def render_exports() -> None:
     st.markdown("**Cleaned Microdata & Enriched Registers**")
     cc1, cc2 = st.columns(2)
     with cc1:
-        if cleaned_path and Path(cleaned_path).exists():
-            with open(cleaned_path, "rb") as f:
-                c_bytes = f.read()
-            st.download_button(
-                label="Download Cleaned Register & KPLHIV (.xlsx) 📥",
-                data=c_bytes,
-                file_name=Path(cleaned_path).name,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="btn_cleaned_data_wb",
-                use_container_width=True,
-            )
-        elif master_bytes:
-            st.download_button(
-                label="Download Cleaned Register (from Master) 📥",
-                data=master_bytes,
-                file_name=f"Cleaned_Register_{result.population}_{selected_period}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="btn_clean_reg_master",
-                use_container_width=True,
-            )
-        else:
-            st.button("Cleaned Data Unavailable", disabled=True, key="btn_clean_dis", use_container_width=True)
+        render_component_download_slot(
+            primary_path=cleaned_file,
+            primary_label="Download Cleaned Register & KPLHIV (.xlsx) 📥",
+            primary_key="btn_cleaned_data_wb",
+            fallback_master_path=master_file,
+            fallback_label="Download Cleaned Register (from Master) 📥",
+            fallback_file_name=f"Cleaned_Register_{export_file_label}_{selected_period}.xlsx",
+            fallback_key="btn_clean_reg_master",
+            unavailable_label="Cleaned Data Unavailable",
+            unavailable_key="btn_clean_dis",
+        )
+        if cleaned_file is not None:
+            st.caption(f"Ready on disk: `{cleaned_file.name}` ({format_file_size(cleaned_file)})")
 
     with cc2:
-        if master_bytes:
-            st.download_button(
+        if master_file is not None:
+            render_deferred_download_button(
                 label="Download Cleaned KPLHIV (from Master) 📥",
-                data=master_bytes,
-                file_name=f"Cleaned_KPLHIV_{result.population}_{selected_period}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                file_path=master_file,
+                file_name=f"Cleaned_KPLHIV_{export_file_label}_{selected_period}.xlsx",
                 key="btn_clean_kp_master",
-                use_container_width=True,
             )
 
     # 7. Publish to Power BI (Consolidated KVP SEM only)
     st.divider()
-    st.subheader("4. Publish to Power BI")
-    st.caption("Publish validated Consolidated KVP (SEM) Register & Summary to Power BI Desktop.")
-
-    from core.powerbi import (
-        DatasetLockError,
-        PowerBIValidationError,
-        PublicationError,
-        PublicationFileLockError,
-        check_kvp_publish_readiness,
-        get_kvp_publication_status,
-        publish_kvp_pipeline_result,
+    from ui.powerbi_widgets import (
+        render_powerbi_history_section,
+        render_powerbi_publish_section,
+        render_powerbi_targets_section,
     )
 
-    readiness = check_kvp_publish_readiness(result)
-    pbi_status = get_kvp_publication_status()
-    latest_manifest = pbi_status.get("manifest")
-
-    col_pbi_1, col_pbi_2, col_pbi_3, col_pbi_4 = st.columns(4)
-    with col_pbi_1:
-        st.metric("Readiness", "Ready" if readiness.ready else "Not Eligible")
-    with col_pbi_2:
-        st.metric(
-            "Latest Status",
-            "Published" if pbi_status["has_latest"] else "None",
-        )
-    with col_pbi_3:
-        st.metric(
-            "Reporting Period",
-            latest_manifest.reporting_period if latest_manifest else "SEM",
-        )
-    with col_pbi_4:
-        sync_state = latest_manifest.onedrive_sync.status.upper() if latest_manifest else "N/A"
-        st.metric("OneDrive Sync", sync_state)
-
-    if latest_manifest:
-        st.caption(
-            f"**Last Publication:** `{latest_manifest.publication_timestamp}` | "
-            f"**Version ID:** `{latest_manifest.publication_id}` | "
-            f"**Validation:** `{latest_manifest.validation_status}` | "
-            f"**Rows:** `{latest_manifest.register_row_count:,}`"
-        )
-
-    if pbi_status.get("is_locked"):
-        st.warning("A KVP Power BI publication is currently active.", icon="⏳")
-
-    if not readiness.ready:
-        for reason in readiness.reasons:
-            st.info(reason, icon="ℹ️")
-    else:
-        for warn in readiness.warnings:
-            st.warning(warn, icon="⚠️")
-
-        confirm_replace = True
-        if pbi_status["has_latest"]:
-            confirm_replace = st.checkbox(
-                "Approve replacing the current Power BI Latest KVP dataset (previous version will be archived in Historical).",
-                value=False,
-                key="chk_confirm_kvp_pbi_replace",
-            )
-
-        if st.button(
-            "🚀 Publish Consolidated KVP to Power BI",
-            type="primary",
-            disabled=(not confirm_replace or bool(pbi_status.get("is_locked"))),
-            key="btn_publish_kvp_powerbi",
-            use_container_width=True,
-        ):
-            with st.spinner("Validating, staging, and publishing Consolidated KVP to Power BI..."):
-                try:
-                    pub_res = publish_kvp_pipeline_result(result)
-                    st.success(
-                        f"**Published KVP to Power BI:** `{pub_res.publication_id}` "
-                        f"({pub_res.manifest.register_row_count:,} register rows). "
-                        "You may now refresh Power BI Desktop.",
-                        icon="✅",
-                    )
-                except DatasetLockError as exc:
-                    st.warning(f"Publication already in progress: {exc}", icon="🔒")
-                except PublicationFileLockError as exc:
-                    st.error(
-                        f"File locked (`{exc.locked_file.name}`): {exc}\n\n"
-                        "Close Power BI Desktop or Excel if open and retry.",
-                        icon="🔒",
-                    )
-                except (PowerBIValidationError, PublicationError, ValueError) as exc:
-                    st.error(f"Power BI publication failed: {exc}", icon="❌")
-
-    from ui.powerbi_widgets import render_powerbi_history_section
-
+    render_powerbi_publish_section("KVP", result, key_prefix="exports")
+    render_powerbi_targets_section("KVP", key_prefix="exports")
+    st.divider()
     render_powerbi_history_section("KVP")
 
     # Standard KRCS Footer

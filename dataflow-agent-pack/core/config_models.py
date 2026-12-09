@@ -9,6 +9,7 @@ import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from core.exceptions import ConfigValidationError
+from core.version import APP_VERSION
 
 
 class DefinedPackageConfig(BaseModel):
@@ -99,13 +100,14 @@ class PowerBISettings(BaseModel):
     onedrive_override_path: str | None = None
     onedrive_sync_timeout_seconds: int = Field(default=30, ge=1, le=300)
     onedrive_poll_interval_seconds: float = Field(default=1.0, ge=0.1, le=30.0)
+    dashboard_pbix_path: str | None = None
 
 
 class SettingsConfig(BaseModel):
     """Global system execution settings."""
 
     app_name: str = "DATAFLOW"
-    version: str = "0.1.0"
+    version: str = APP_VERSION
     max_upload_size_mb: int = Field(default=200, ge=10)
     block_on_critical_dqa: bool = False
     mask_identifiers_by_default: bool = False

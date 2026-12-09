@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
-import streamlit as st
+import sys
+from pathlib import Path
 
-from AYP.config.models import load_ayp_config
+_ROOT = str(Path(__file__).resolve().parents[2])
+if not sys.path or sys.path[0] != _ROOT:
+    if _ROOT in sys.path:
+        sys.path.remove(_ROOT)
+    sys.path.insert(0, _ROOT)
+
+import streamlit as st  # noqa: E402
+
+from AYP.config.models import load_ayp_config  # noqa: E402
 from ui.theme import (
     card_container,
     footer_html,
@@ -60,6 +69,6 @@ with section_container("sec_ayp_cfg_disagg"):
 from ui.powerbi_widgets import render_powerbi_integration_settings, render_powerbi_targets_section
 
 render_powerbi_integration_settings("agyw")
-render_powerbi_targets_section("AGYW")
+render_powerbi_targets_section("AGYW", key_prefix="ayp_cfg")
 
 st.markdown(footer_html(), unsafe_allow_html=True)

@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
-import shutil
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from AYP.reporting.flat_summary_exporter import export_ayp_flat_summary_workbook
 from core.config_models import PowerBISettings
 from core.deduplication import deduplicate_register_by_uic
 from core.powerbi.config import PowerBIPaths, resolve_powerbi_paths
 from core.powerbi.metadata import PublicationJournal, PublicationManifest
 from core.powerbi.onedrive import sync_publication_to_onedrive
 from core.powerbi.publisher import PublicationResult, publish_staged_files
+from core.powerbi.summary_exporter import (
+    build_agyw_powerbi_summary_df,
+    export_agyw_powerbi_summary_workbook,
+)
 from core.powerbi.validator import (
     validate_agyw_cross_file,
     validate_agyw_register_csv,
     validate_agyw_summary_excel,
 )
+from core.version import get_app_version_label
 
 
 @dataclass(frozen=True)
@@ -96,7 +99,11 @@ def publish_agyw_pipeline_result(
     settings: PowerBISettings | None = None,
     settings_path: str | Path = "config/settings.yaml",
     reporting_year: int | None = None,
-    application_version: str = "DATAFLOW v1.0.5",
+    application_version: str | None = None,
+    allow_replace_existing: bool = True,
+    publication_source: str = "authorized_agyw_publication",
+    replacement_reason: str | None = None,
+    is_default_template: bool = False,
 ) -> PublicationResult:
     """Validates and publishes AGYW Register + Summary_AGYW to Power BI."""
     readiness = check_agyw_publish_readiness(result)
@@ -109,30 +116,26 @@ def publish_agyw_pipeline_result(
         settings = settings or resolved_settings
 
     reg_df = deduplicate_register_by_uic(result.cleaned_int_tracker)
-    sum_df = result.flat_summary_df
+    powerbi_sum_df = build_agyw_powerbi_summary_df(result)
     session_id = str(result.int_tracker_hash)
     validate_agyw_cross_file(
         register_df=reg_df,
-        summary_df=sum_df,
+        summary_df=powerbi_sum_df,
         session_id=session_id,
         period_mode=result.period_mode,
     )
 
     year = reporting_year if reporting_year is not None else datetime.now(UTC).year
-    existing_flat = (getattr(result, "package_paths", None) or {}).get("flat_summary")
 
     def _stage_agyw(_staging_dir: Path, staged_reg: Path, staged_sum: Path) -> None:
         reg_df.to_csv(staged_reg, index=False, encoding="utf-8")
-        if existing_flat and Path(existing_flat).is_file():
-            shutil.copy2(existing_flat, staged_sum)
-        else:
-            export_ayp_flat_summary_workbook(sum_df, staged_sum)
+        export_agyw_powerbi_summary_workbook(powerbi_sum_df, staged_sum)
 
     def _validate_agyw(staged_reg: Path, staged_sum: Path) -> None:
         validate_agyw_register_csv(staged_reg, expected_row_count=len(reg_df))
-        validate_agyw_summary_excel(staged_sum, expected_data_rows=len(sum_df))
+        validate_agyw_summary_excel(staged_sum, expected_data_rows=len(powerbi_sum_df))
 
-    indicator_count = max(0, int(len(sum_df.columns)) - 3)
+    indicator_count = max(0, int(len(powerbi_sum_df.columns)) - 4)
 
     pub_res = publish_staged_files(
         dataset="AGYW",
@@ -143,12 +146,19 @@ def publish_agyw_pipeline_result(
         reporting_year=year,
         source_processing_session_id=session_id,
         register_row_count=int(len(reg_df)),
-        summary_dimensions={"rows": int(len(sum_df)), "columns": int(len(sum_df.columns))},
+        summary_dimensions={
+            "rows": int(len(powerbi_sum_df)),
+            "columns": int(len(powerbi_sum_df.columns)),
+        },
         indicator_count=indicator_count,
         stage_fn=_stage_agyw,
         validate_fn=_validate_agyw,
-        application_version=application_version,
+        application_version=application_version or get_app_version_label(),
         mask_identifiers=False,
+        allow_replace_existing=allow_replace_existing,
+        publication_source=publication_source,
+        replacement_reason=replacement_reason,
+        is_default_template=is_default_template,
     )
     sync_publication_to_onedrive("AGYW", paths=paths, settings=settings)
     return pub_res

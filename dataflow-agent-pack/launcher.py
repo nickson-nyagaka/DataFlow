@@ -116,6 +116,11 @@ if active_module is None:
                     st.session_state["active_module"] = "AYP"
                     st.rerun()
 
+    with section_container("sec_gateway_powerbi"):
+        from ui.powerbi_widgets import render_gateway_powerbi_section
+
+        render_gateway_powerbi_section()
+
     st.markdown(footer_html(), unsafe_allow_html=True)
     st.stop()
 
@@ -234,6 +239,10 @@ elif active_module == "KP":
                     st.markdown(f"&nbsp;&nbsp;`{icon}` <span style='color:{CHARCOAL_400}'>{title}</span>", unsafe_allow_html=True)
 
         st.divider()
+        from ui.powerbi_widgets import render_sidebar_powerbi_launcher
+
+        render_sidebar_powerbi_launcher("kp")
+
         if st.button("🔄 New Session", use_container_width=True, key="kp_new_ses_btn"):
             reset_session()
             st.rerun()
@@ -386,6 +395,10 @@ elif active_module == "AYP":
                     st.markdown(f"&nbsp;&nbsp;`{icon}` <span style='color:{CHARCOAL_400}'>{title}</span>", unsafe_allow_html=True)
 
         st.divider()
+        from ui.powerbi_widgets import render_sidebar_powerbi_launcher
+
+        render_sidebar_powerbi_launcher("ayp")
+
         if st.button("🔄 New Session", use_container_width=True, key="ayp_new_ses_btn"):
             ayp_reset_session()
             st.rerun()

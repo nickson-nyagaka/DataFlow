@@ -8,7 +8,12 @@ from typing import Any
 import openpyxl
 import pandas as pd
 
-from reporting.template_manager import get_template_manager
+from core.powerbi.summary_exporter import (
+    AGYW_POWERBI_SHEET_NAME,
+    AGYW_POWERBI_SUMMARY_COLUMNS,
+    KVP_POWERBI_SHEET_NAME,
+    KVP_POWERBI_SUMMARY_COLUMNS,
+)
 
 KVP_REQUIRED_REGISTER_COLUMNS: tuple[str, ...] = (
     "county",
@@ -27,19 +32,8 @@ AGYW_REQUIRED_REGISTER_COLUMNS: tuple[str, ...] = (
     "name_of_peer_ayp",
 )
 
-AGYW_REQUIRED_SUMMARY_COLUMNS: tuple[str, ...] = (
-    "County",
-    "SR Name",
-    "Region",
-    "TotalCohort",
-    "TotalPE",
-    "HTS",
-    "PREP",
-    "DefinedPackage",
-    "STI_Screened",
-    "TB_Screened",
-    "Received_condom",
-)
+KVP_REQUIRED_SUMMARY_COLUMNS: tuple[str, ...] = KVP_POWERBI_SUMMARY_COLUMNS
+AGYW_REQUIRED_SUMMARY_COLUMNS: tuple[str, ...] = AGYW_POWERBI_SUMMARY_COLUMNS
 
 
 class PowerBIValidationError(ValueError):
@@ -88,53 +82,96 @@ def _validate_register_csv_common(
     if issues:
         raise PowerBIValidationError("; ".join(issues), issues=issues)
 
+    return {"row_count": int(len(df)), "column_count": int(len(df.columns))}
 
-def validate_agyw_summary_excel(
+
+def _validate_flat_summary_excel_common(
     xlsx_path: str | Path,
+    *,
+    label: str,
+    expected_sheet: str,
+    expected_columns: tuple[str, ...],
     expected_data_rows: int | None = None,
 ) -> dict[str, Any]:
-    """Validates staged AGYW_Summary.xlsx against the Summary_AGYW Sheet1 layout."""
+    """Validates a strictly flat, 1-header-row, zero-merged-cell Power BI summary workbook."""
     p = Path(xlsx_path)
     issues: list[str] = []
 
     if not p.is_file() or p.stat().st_size == 0:
-        raise PowerBIValidationError(f"AGYW Summary workbook is missing or empty: {p.name}")
+        raise PowerBIValidationError(f"{label} Summary workbook is missing or empty: {p.name}")
 
     try:
-        wb = openpyxl.load_workbook(p, read_only=True, data_only=False)
+        wb = openpyxl.load_workbook(p, read_only=False, data_only=False)
     except Exception as exc:
-        raise PowerBIValidationError(f"AGYW Summary workbook is unreadable ({p.name}): {exc}") from exc
+        raise PowerBIValidationError(f"{label} Summary workbook is unreadable ({p.name}): {exc}") from exc
 
     try:
-        expected_sheet = "Sheet1"
         if expected_sheet not in wb.sheetnames:
             raise PowerBIValidationError(
-                f"AGYW Summary workbook missing required worksheet '{expected_sheet}'."
+                f"{label} Summary workbook missing required worksheet '{expected_sheet}'."
             )
 
         ws = wb[expected_sheet]
-        rows = list(ws.iter_rows(values_only=True))
-        if len(rows) < 4:
+        merged_count = len(ws.merged_cells.ranges)
+        if merged_count > 0:
             issues.append(
-                f"Worksheet '{expected_sheet}' has insufficient rows ({len(rows)}; expected >= 4 including headers and TOTAL)."
+                f"Worksheet '{expected_sheet}' contains {merged_count} merged cell range(s); "
+                "Power BI flat summaries must have 1 unmerged header row."
             )
-            col_count = len(rows[1]) if len(rows) > 1 else 0
+
+        all_rows = [
+            row
+            for row in ws.iter_rows(values_only=True)
+            if any(v is not None and str(v).strip() != "" for v in row)
+        ]
+        if len(all_rows) < 2:
+            issues.append(
+                f"Worksheet '{expected_sheet}' has insufficient rows ({len(all_rows)}; expected >= 2 with 1 header row + data)."
+            )
+            col_count = len(all_rows[0]) if all_rows else 0
+            data_rows: list[tuple[Any, ...]] = []
         else:
-            row2_headers = [str(c).strip() if c is not None else "" for c in rows[1]]
-            col_count = len(row2_headers)
-            missing_hdrs = [h for h in AGYW_REQUIRED_SUMMARY_COLUMNS if h not in row2_headers]
-            if missing_hdrs:
+            raw_hdrs = list(all_rows[0])
+            while raw_hdrs and (raw_hdrs[-1] is None or str(raw_hdrs[-1]).strip() == ""):
+                raw_hdrs.pop()
+            row1_headers = [str(c).strip() if c is not None else "" for c in raw_hdrs]
+            col_count = len(row1_headers)
+
+            if any(h == "" for h in row1_headers):
+                issues.append(f"Worksheet '{expected_sheet}' Row 1 contains blank header cell(s).")
+
+            if len(row1_headers) != len(set(row1_headers)):
+                dups = sorted({h for h in row1_headers if row1_headers.count(h) > 1})
                 issues.append(
-                    f"Worksheet '{expected_sheet}' Row 2 missing required columns: {', '.join(missing_hdrs)}."
+                    f"Worksheet '{expected_sheet}' Row 1 contains duplicate column names: {', '.join(dups)}."
                 )
 
-            data_rows = rows[2:-1]
+            missing_cols = [c for c in expected_columns if c not in row1_headers]
+            if missing_cols:
+                issues.append(
+                    f"Worksheet '{expected_sheet}' Row 1 missing required columns: {', '.join(missing_cols[:10])}"
+                    + (f" (+{len(missing_cols) - 10} more)." if len(missing_cols) > 10 else ".")
+                )
+            elif row1_headers != list(expected_columns):
+                issues.append(
+                    f"Worksheet '{expected_sheet}' Row 1 columns do not match expected flat {label} schema "
+                    f"(expected {len(expected_columns)} columns, found {len(row1_headers)})."
+                )
+
+            data_rows = all_rows[1:]
             if not data_rows:
                 issues.append(f"Worksheet '{expected_sheet}' contains 0 summary data rows.")
-            elif expected_data_rows is not None and len(data_rows) != expected_data_rows:
-                issues.append(
-                    f"Worksheet '{expected_sheet}' data row count mismatch: expected {expected_data_rows}, found {len(data_rows)}."
-                )
+            else:
+                has_total_row = any(str(r[0] or "").strip().upper() == "TOTAL" for r in data_rows)
+                if has_total_row:
+                    issues.append(
+                        f"Worksheet '{expected_sheet}' contains a 'TOTAL' footer row; "
+                        "Power BI flat tables must contain only raw summary rows."
+                    )
+                if expected_data_rows is not None and len(data_rows) != expected_data_rows:
+                    issues.append(
+                        f"Worksheet '{expected_sheet}' data row count mismatch: expected {expected_data_rows}, found {len(data_rows)}."
+                    )
     finally:
         wb.close()
 
@@ -143,49 +180,9 @@ def validate_agyw_summary_excel(
 
     return {
         "sheet_name": expected_sheet,
-        "rows": int(len(rows) - 3),
+        "rows": int(len(data_rows)),
         "columns": int(col_count),
     }
-
-
-def validate_agyw_cross_file(
-    register_df: pd.DataFrame,
-    summary_df: pd.DataFrame,
-    session_id: str,
-    period_mode: str,
-) -> None:
-    """Validates session alignment, semester period, and cohort reconciliation for AGYW."""
-    issues: list[str] = []
-
-    if str(period_mode).strip().upper() != "SEM":
-        issues.append(
-            f"AGYW Power BI publication preserves semester-based processing (expected SEM, got '{period_mode}')."
-        )
-    if not str(session_id).strip():
-        issues.append("Source processing session ID is missing.")
-    if register_df is None or register_df.empty:
-        issues.append("Cleaned AGYW Register is empty.")
-    if summary_df is None or summary_df.empty:
-        issues.append("AGYW Summary DataFrame is empty.")
-
-    if (
-        register_df is not None
-        and not register_df.empty
-        and summary_df is not None
-        and not summary_df.empty
-        and "TotalCohort" in summary_df.columns
-    ):
-        summary_cohort = int(summary_df["TotalCohort"].sum())
-        if summary_cohort != len(register_df):
-            issues.append(
-                f"Cross-file cohort mismatch: AGYW Register has {len(register_df)} rows, "
-                f"but Summary TotalCohort sums to {summary_cohort}."
-            )
-
-    if issues:
-        raise PowerBIValidationError("; ".join(issues), issues=issues)
-
-    return {"row_count": int(len(df)), "column_count": int(len(df.columns))}
 
 
 def validate_kvp_register_csv(
@@ -220,159 +217,28 @@ def validate_kvp_summary_excel(
     xlsx_path: str | Path,
     expected_data_rows: int | None = None,
 ) -> dict[str, Any]:
-    """Validates staged KVP_Summary.xlsx against the CONSOLIDATED_Summary SEM template."""
-    p = Path(xlsx_path)
-    issues: list[str] = []
-
-    if not p.is_file() or p.stat().st_size == 0:
-        raise PowerBIValidationError(f"KVP Summary workbook is missing or empty: {p.name}")
-
-    try:
-        wb = openpyxl.load_workbook(p, read_only=True, data_only=False)
-    except Exception as exc:
-        raise PowerBIValidationError(f"KVP Summary workbook is unreadable ({p.name}): {exc}") from exc
-
-    try:
-        manager = get_template_manager()
-        expected_sheet = manager.get_sheet_name_for("CONSOLIDATED", "SEM")
-        layout = manager.get_layout_for("CONSOLIDATED", "SEM")
-        expected_subheaders = layout.all_subheaders
-        expected_col_count = len(layout.all_columns)
-
-        if expected_sheet not in wb.sheetnames:
-            raise PowerBIValidationError(
-                f"KVP Summary workbook missing required worksheet '{expected_sheet}'."
-            )
-
-        ws = wb[expected_sheet]
-        rows = list(ws.iter_rows(values_only=True))
-        if len(rows) < 4:
-            issues.append(
-                f"Worksheet '{expected_sheet}' has insufficient rows ({len(rows)}; expected >= 4 including headers and TOTAL)."
-            )
-        else:
-            row2_subheaders = [str(c).strip() if c is not None else "" for c in rows[1][:expected_col_count]]
-            expected_norm = [str(c).strip() for c in expected_subheaders]
-            if len(rows[1]) < expected_col_count or row2_subheaders != expected_norm:
-                issues.append(
-                    f"Worksheet '{expected_sheet}' Row 2 subheaders do not match CONSOLIDATED SEM template."
-                )
-
-            data_rows = rows[2:-1]  # Exclude 2 header rows and final TOTAL row
-            if not data_rows:
-                issues.append(f"Worksheet '{expected_sheet}' contains 0 summary data rows.")
-            elif expected_data_rows is not None and len(data_rows) != expected_data_rows:
-                issues.append(
-                    f"Worksheet '{expected_sheet}' data row count mismatch: expected {expected_data_rows}, found {len(data_rows)}."
-                )
-    finally:
-        wb.close()
-
-    if issues:
-        raise PowerBIValidationError("; ".join(issues), issues=issues)
+    """Validates staged KVP_Summary.xlsx against the flat single-header Power BI KVP schema."""
+    return _validate_flat_summary_excel_common(
+        xlsx_path,
+        label="KVP",
+        expected_sheet=KVP_POWERBI_SHEET_NAME,
+        expected_columns=KVP_POWERBI_SUMMARY_COLUMNS,
+        expected_data_rows=expected_data_rows,
+    )
 
 
 def validate_agyw_summary_excel(
     xlsx_path: str | Path,
     expected_data_rows: int | None = None,
 ) -> dict[str, Any]:
-    """Validates staged AGYW_Summary.xlsx against the Summary_AGYW Sheet1 layout."""
-    p = Path(xlsx_path)
-    issues: list[str] = []
-
-    if not p.is_file() or p.stat().st_size == 0:
-        raise PowerBIValidationError(f"AGYW Summary workbook is missing or empty: {p.name}")
-
-    try:
-        wb = openpyxl.load_workbook(p, read_only=True, data_only=False)
-    except Exception as exc:
-        raise PowerBIValidationError(f"AGYW Summary workbook is unreadable ({p.name}): {exc}") from exc
-
-    try:
-        expected_sheet = "Sheet1"
-        if expected_sheet not in wb.sheetnames:
-            raise PowerBIValidationError(
-                f"AGYW Summary workbook missing required worksheet '{expected_sheet}'."
-            )
-
-        ws = wb[expected_sheet]
-        rows = list(ws.iter_rows(values_only=True))
-        if len(rows) < 4:
-            issues.append(
-                f"Worksheet '{expected_sheet}' has insufficient rows ({len(rows)}; expected >= 4 including headers and TOTAL)."
-            )
-            col_count = len(rows[1]) if len(rows) > 1 else 0
-        else:
-            row2_headers = [str(c).strip() if c is not None else "" for c in rows[1]]
-            col_count = len(row2_headers)
-            missing_hdrs = [h for h in AGYW_REQUIRED_SUMMARY_COLUMNS if h not in row2_headers]
-            if missing_hdrs:
-                issues.append(
-                    f"Worksheet '{expected_sheet}' Row 2 missing required columns: {', '.join(missing_hdrs)}."
-                )
-
-            data_rows = rows[2:-1]
-            if not data_rows:
-                issues.append(f"Worksheet '{expected_sheet}' contains 0 summary data rows.")
-            elif expected_data_rows is not None and len(data_rows) != expected_data_rows:
-                issues.append(
-                    f"Worksheet '{expected_sheet}' data row count mismatch: expected {expected_data_rows}, found {len(data_rows)}."
-                )
-    finally:
-        wb.close()
-
-    if issues:
-        raise PowerBIValidationError("; ".join(issues), issues=issues)
-
-    return {
-        "sheet_name": expected_sheet,
-        "rows": int(len(rows) - 3),
-        "columns": int(col_count),
-    }
-
-
-def validate_agyw_cross_file(
-    register_df: pd.DataFrame,
-    summary_df: pd.DataFrame,
-    session_id: str,
-    period_mode: str,
-) -> None:
-    """Validates session alignment, semester period, and cohort reconciliation for AGYW."""
-    issues: list[str] = []
-
-    if str(period_mode).strip().upper() != "SEM":
-        issues.append(
-            f"AGYW Power BI publication preserves semester-based processing (expected SEM, got '{period_mode}')."
-        )
-    if not str(session_id).strip():
-        issues.append("Source processing session ID is missing.")
-    if register_df is None or register_df.empty:
-        issues.append("Cleaned AGYW Register is empty.")
-    if summary_df is None or summary_df.empty:
-        issues.append("AGYW Summary DataFrame is empty.")
-
-    if (
-        register_df is not None
-        and not register_df.empty
-        and summary_df is not None
-        and not summary_df.empty
-        and "TotalCohort" in summary_df.columns
-    ):
-        summary_cohort = int(summary_df["TotalCohort"].sum())
-        if summary_cohort != len(register_df):
-            issues.append(
-                f"Cross-file cohort mismatch: AGYW Register has {len(register_df)} rows, "
-                f"but Summary TotalCohort sums to {summary_cohort}."
-            )
-
-    if issues:
-        raise PowerBIValidationError("; ".join(issues), issues=issues)
-
-    return {
-        "sheet_name": expected_sheet,
-        "rows": int(len(rows) - 3),
-        "columns": int(expected_col_count),
-    }
+    """Validates staged AGYW_Summary.xlsx against the flat single-header Power BI AGYW schema."""
+    return _validate_flat_summary_excel_common(
+        xlsx_path,
+        label="AGYW",
+        expected_sheet=AGYW_POWERBI_SHEET_NAME,
+        expected_columns=AGYW_POWERBI_SUMMARY_COLUMNS,
+        expected_data_rows=expected_data_rows,
+    )
 
 
 def validate_kvp_cross_file(
@@ -425,65 +291,6 @@ def validate_kvp_cross_file(
 
     if issues:
         raise PowerBIValidationError("; ".join(issues), issues=issues)
-
-
-def validate_agyw_summary_excel(
-    xlsx_path: str | Path,
-    expected_data_rows: int | None = None,
-) -> dict[str, Any]:
-    """Validates staged AGYW_Summary.xlsx against the Summary_AGYW Sheet1 layout."""
-    p = Path(xlsx_path)
-    issues: list[str] = []
-
-    if not p.is_file() or p.stat().st_size == 0:
-        raise PowerBIValidationError(f"AGYW Summary workbook is missing or empty: {p.name}")
-
-    try:
-        wb = openpyxl.load_workbook(p, read_only=True, data_only=False)
-    except Exception as exc:
-        raise PowerBIValidationError(f"AGYW Summary workbook is unreadable ({p.name}): {exc}") from exc
-
-    try:
-        expected_sheet = "Sheet1"
-        if expected_sheet not in wb.sheetnames:
-            raise PowerBIValidationError(
-                f"AGYW Summary workbook missing required worksheet '{expected_sheet}'."
-            )
-
-        ws = wb[expected_sheet]
-        rows = list(ws.iter_rows(values_only=True))
-        if len(rows) < 4:
-            issues.append(
-                f"Worksheet '{expected_sheet}' has insufficient rows ({len(rows)}; expected >= 4 including headers and TOTAL)."
-            )
-            col_count = len(rows[1]) if len(rows) > 1 else 0
-        else:
-            row2_headers = [str(c).strip() if c is not None else "" for c in rows[1]]
-            col_count = len(row2_headers)
-            missing_hdrs = [h for h in AGYW_REQUIRED_SUMMARY_COLUMNS if h not in row2_headers]
-            if missing_hdrs:
-                issues.append(
-                    f"Worksheet '{expected_sheet}' Row 2 missing required columns: {', '.join(missing_hdrs)}."
-                )
-
-            data_rows = rows[2:-1]
-            if not data_rows:
-                issues.append(f"Worksheet '{expected_sheet}' contains 0 summary data rows.")
-            elif expected_data_rows is not None and len(data_rows) != expected_data_rows:
-                issues.append(
-                    f"Worksheet '{expected_sheet}' data row count mismatch: expected {expected_data_rows}, found {len(data_rows)}."
-                )
-    finally:
-        wb.close()
-
-    if issues:
-        raise PowerBIValidationError("; ".join(issues), issues=issues)
-
-    return {
-        "sheet_name": expected_sheet,
-        "rows": int(len(rows) - 3),
-        "columns": int(col_count),
-    }
 
 
 def validate_agyw_cross_file(

@@ -26,6 +26,7 @@ from ui.session import (
     check_page_access,
     purge_temporary_storage,
 )
+from ui.theme import footer_html
 from ui.upload import validate_uploaded_bytes
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -449,6 +450,22 @@ def test_exports_page_render_processed_state(tmp_path: Path):
     assert not at.exception
     assert any("Export Reporting Packages" in t.value for t in at.title)
     assert any("Master Excel Package" in b.label for b in at.download_button)
+    assert any("Power BI Dashboard Targets (KVP)" in s.value for s in at.subheader)
+    assert any("Download KVP Targets Template" in b.label for b in at.download_button)
+
+
+def test_ayp_exports_page_renders_powerbi_targets_section():
+    """Verifies AYP Export Reports page renders AGYW Power BI Dashboard Targets section."""
+    from tests.unit.test_powerbi_agyw import _make_mock_agyw_result
+
+    ayp_exports = Path(__file__).resolve().parents[2] / "AYP" / "ui" / "exports.py"
+    at = AppTest.from_file(str(ayp_exports), default_timeout=20)
+    at.session_state["ayp_workflow_stage"] = WorkflowStage.ANALYTICS_VIEWED
+    at.session_state["ayp_pipeline_result"] = _make_mock_agyw_result()
+    at.run()
+    assert not at.exception
+    assert any("Power BI Dashboard Targets (AGYW)" in s.value for s in at.subheader)
+    assert any("Download AGYW Targets Template" in b.label for b in at.download_button)
 
 
 def test_exports_page_allows_download_when_dqa_exceptions_exist(tmp_path: Path):
@@ -493,12 +510,26 @@ def test_configuration_page_render():
 
 
 def test_about_page_render():
-    """Runs ui/about.py through AppTest."""
+    """Runs ui/about.py through AppTest and verifies current v1.0.6 tag rendering."""
     at = AppTest.from_file(ui_path("about.py"), default_timeout=20)
     at.run()
     assert not at.exception
     assert any("About DATAFLOW" in t.value for t in at.title)
-    assert any("DATAFLOW v1.0" in m.value for m in at.markdown)
+    rendered_md = "\n".join(m.value for m in at.markdown)
+    assert "DATAFLOW v1.0.6" in rendered_md
+    assert "Release v1.0.6" in rendered_md
+
+
+def test_ayp_about_and_footer_render_current_version():
+    """Verifies AYP About page and shared KRCS footer display current v1.0.6 tag."""
+    ayp_about = Path(__file__).resolve().parents[2] / "AYP" / "ui" / "about.py"
+    at = AppTest.from_file(str(ayp_about), default_timeout=20)
+    at.run()
+    assert not at.exception
+    rendered_md = "\n".join(m.value for m in at.markdown)
+    assert "DATAFLOW v1.0.6" in rendered_md
+    assert "Release v1.0.6" in rendered_md
+    assert "v1.0.6" in footer_html()
 
 
 # ---------------------------------------------------------------------------

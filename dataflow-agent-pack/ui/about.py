@@ -2,7 +2,7 @@
 
 Implements Master Brief §11 and .agents/rule.md:
 - Pure KRCS design system palette (Charcoal, Red, Rose, Green).
-- System information, version DATAFLOW v1.1.0, architecture overview, and confidentiality notices.
+- System information, dynamic version metadata, architecture overview, and confidentiality notices.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from core.version import get_app_version_label, get_version_tag
 from ui.session import render_access_guard
 from ui.theme import footer_html, hero_html, inject_theme
 
@@ -26,12 +27,15 @@ def render_about() -> None:
     if not render_access_guard("About"):
         return
 
+    ver_tag = get_version_tag()
+    ver_label = get_app_version_label()
+
     st.markdown(
         hero_html(
-            title="DATAFLOW v1.0.5 — Architecture & System Info",
+            title=f"{ver_label} — Architecture & System Info",
             subtitle="Automated, local, privacy-preserving analytical pipeline engineered for Kenyan Key Population and AYP Global Fund reporting.",
             badges=[
-                ("🏷️ Release v1.0.5", "green"),
+                (f"🏷️ Release {ver_tag}", "green"),
                 ("🔒 100% Offline Localhost", "green"),
                 ("🛡️ Zero PII Leakage", "green"),
                 ("⚡ Calamine Acceleration", "charcoal"),
@@ -43,8 +47,8 @@ def render_about() -> None:
     )
 
     st.markdown(
-        """
-        ### DATAFLOW v1.0.5 (Multi-Module Platform & Analytical Precision)
+        f"""
+        ### {ver_label} (Multi-Module Platform, Power BI Sync & High-Speed Period Engine)
         **DATAFLOW** is an automated, local, privacy-preserving data management and analytical platform
         engineered to convert Kenyan Key Population cohort registers (FSW, MSM, PWID, TG, VP) and Adolescents &
         Young People trackers (Integrated AYP & AYPLHIV) into verified data structures, DQA exception workbooks,
@@ -93,7 +97,7 @@ def render_about() -> None:
     )
 
     with st.expander("💻 System Runtime Environment", expanded=False):
-        st.write(f"• **Application Version:** `DATAFLOW v1.0.5 (Git Tag: v1.0.5)`")
+        st.write(f"• **Application Version:** `{ver_label} (Git Tag: {ver_tag})`")
         st.write(f"• **Python Version:** `{sys.version}`")
         st.write(f"• **Streamlit Version:** `{st.__version__}`")
         st.write(
@@ -102,10 +106,16 @@ def render_about() -> None:
         st.write("• **Network Binding:** `127.0.0.1:8501 (Localhost Only)`")
         st.write("• **Telemetry / Usage Stats:** `Disabled (gatherUsageStats = false)`")
 
-    with st.expander("🏷️ Release Notes & Changelog (v1.0.5)", expanded=False):
+    with st.expander(f"🏷️ Release Notes & Changelog ({ver_tag})", expanded=False):
         st.markdown(
             """
-            #### What's New in DATAFLOW v1.0.5
+            #### What's New in DATAFLOW v1.0.6
+            - **Power BI Desktop Integration & OneDrive Sync:** Crash-safe staged publication of deduplicated KVP (`KVP_Register.csv`, `KVP_Summary.xlsx`) and AGYW (`AGYW_Register.csv`, `AGYW_Summary.xlsx`) datasets with SHA-256 verification, atomic manifest/history rollback, and OneDrive mirror verification.
+            - **UIC Export & Publication Deduplication:** Vectorized, deterministic `deduplicate_register_by_uic()` cleanup ensures cleaned KVP and AGYW registers match unique-client cohort counts across Excel exports and Power BI outputs.
+            - **High-Speed Period Switching (Q1, Q2, SEM):** Vectorized geography standardization, period-scoped demographic and display summary caching, and reusable cleaned-register OpenXML worksheet components across Dashboard, Analytics, and Export Reports.
+            - **Unified Release Metadata Sync:** Dynamic application version and release tag (`v1.0.6`) across About pages, footers, Excel run metadata, and Power BI manifests.
+
+            #### Earlier Release: DATAFLOW v1.0.5
             - **Multi-Module Platform Gateway:** Seamless switching between Key Populations (KP) and Adolescents & Young People (AYP/AGYW) workflows with complete session isolation.
             - **Dynamic Reporting Period Engine (Q1, Q2, SEM):** Removed period filtering during upload; ingestion and DQA process full 6-month registers, while Analytics and Export Reports dynamically support Q1 (first 3 months), Q2 (remaining 3 months), and SEM (all 6 months deduplicated).
             - **Extra-Client Bug Eradication:** Fixed `NaN` truthiness bug in `any_in_unique_allrows` that caused blank/missing UICs to evaluate as positive.

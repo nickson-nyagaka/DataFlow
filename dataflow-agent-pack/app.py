@@ -122,6 +122,10 @@ with st.sidebar:
 
     st.divider()
 
+    from ui.powerbi_widgets import render_sidebar_powerbi_launcher
+
+    render_sidebar_powerbi_launcher("app")
+
     # Master Brief §18: New Session complete workflow reset
     if st.button(
         "🔄 New Session",

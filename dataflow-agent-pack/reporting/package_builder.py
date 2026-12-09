@@ -14,13 +14,16 @@ import openpyxl
 import pandas as pd
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
+from analytics.demographics import compute_kpi_demographic_summary
 from core.deduplication import deduplicate_register_by_uic
+from core.version import get_app_version_label
 from reporting.cleaned_data_exporter import (
     export_dataframe_sheet,
     generate_sheet_xml_rows,
     inject_sheet_xml_bytes,
+    inject_sheets_xml_bytes,
 )
-from reporting.dqa_exporter import export_dqa_exceptions_sheet
+from reporting.dqa_exporter import export_dqa_exceptions_sheet, generate_dqa_xml_rows
 from reporting.excel_exporter import export_age_sex_disaggregation_sheet, export_summary_sheet
 from reporting.summary_builder import build_export_summary
 from reporting.template_manager import ExcelTemplateConfig, get_template_manager
@@ -83,7 +86,7 @@ def export_run_metadata_sheet(
     )
 
     metadata_items = [
-        ("Application Version", "DATAFLOW v1.0.5"),
+        ("Application Version", get_app_version_label()),
         ("Execution Timestamp", timestamp),
         ("Target Population", population.upper()),
         ("Reporting Period", period_mode.upper()),
@@ -200,6 +203,71 @@ def export_cleaning_log_sheet(
     return ws
 
 
+def _frame_cache_signature(df: pd.DataFrame | None) -> str:
+    """Computes a fast deterministic fingerprint for static workbook cache validation."""
+    if df is None or df.empty:
+        return "empty"
+    cols = ",".join(str(c) for c in df.columns)
+    sev_col = next((c for c in ("severity", "Severity") if c in df.columns), None)
+    sev_sig = (
+        json.dumps(df[sev_col].astype(str).value_counts().to_dict(), sort_keys=True)
+        if sev_col is not None
+        else ""
+    )
+    sample_head = df.head(3).astype(str).to_json(orient="values")
+    sample_tail = df.tail(3).astype(str).to_json(orient="values")
+    raw = f"{df.shape}|{cols}|{sev_sig}|{sample_head}|{sample_tail}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_xml_cache(
+    static_cache_dir: Path | None,
+    cache_prefix: str,
+    meta_match: dict[str, Any],
+) -> tuple[bytes, int, str] | None:
+    """Loads cached OpenXML row bytes from .static_cache when metadata matches."""
+    if static_cache_dir is None:
+        return None
+    xml_file = static_cache_dir / f"{cache_prefix}_rows.xml.zlib"
+    meta_file = static_cache_dir / f"{cache_prefix}_meta.json"
+    if not (xml_file.is_file() and meta_file.is_file()):
+        return None
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        if all(meta.get(k) == v for k, v in meta_match.items()):
+            total = meta.get("total_rows", meta.get("total_reg_rows"))
+            last_col = meta.get("last_col", meta.get("last_reg_col"))
+            if total is not None and last_col:
+                return zlib.decompress(xml_file.read_bytes()), int(total), str(last_col)
+    except Exception:
+        return None
+    return None
+
+
+def _save_xml_cache(
+    static_cache_dir: Path | None,
+    cache_prefix: str,
+    meta_match: dict[str, Any],
+    xml_bytes: bytes,
+    total_rows: int,
+    last_col: str,
+) -> None:
+    """Persists compressed OpenXML row bytes and metadata to .static_cache."""
+    if static_cache_dir is None:
+        return
+    xml_file = static_cache_dir / f"{cache_prefix}_rows.xml.zlib"
+    meta_file = static_cache_dir / f"{cache_prefix}_meta.json"
+    try:
+        static_cache_dir.mkdir(parents=True, exist_ok=True)
+        xml_file.write_bytes(zlib.compress(xml_bytes, level=1))
+        meta_file.write_text(
+            json.dumps({**meta_match, "total_rows": total_rows, "last_col": last_col}),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
 def build_reporting_package(
     cleaned_register: pd.DataFrame,
     cleaned_kplhiv: pd.DataFrame,
@@ -215,8 +283,10 @@ def build_reporting_package(
     provisional_indicators: list[str] | None = None,
     extra_sheets: dict[str, pd.DataFrame] | None = None,
     precomputed_summary: pd.DataFrame | None = None,
+    precomputed_kpi: pd.DataFrame | None = None,
     reuse_static_workbooks: bool = False,
     progress_callback: Any = None,
+    file_label: str | None = None,
 ) -> dict[str, Path]:
     """
     Builds both the master multi-tab Excel workbook and the modular ZIP package (D-033).
@@ -228,12 +298,13 @@ def build_reporting_package(
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     pop_str = population.upper()
+    file_tag = file_label.strip().upper() if file_label and file_label.strip() else pop_str
     period_str = period_mode.upper()
     manager = get_template_manager()
     layout = manager.get_layout_for(population, period_mode)
     sheet_name = manager.get_sheet_name_for(population, period_mode)
 
-    # 1. Build summary DataFrame (reusing precomputed_summary if already generated)
+    # 1. Build summary and KPI DataFrames (reusing precomputed results when available)
     if precomputed_summary is not None:
         summary_df = precomputed_summary
     else:
@@ -245,18 +316,35 @@ def build_reporting_package(
             layout_spec=layout,
         )
 
+    resolved_kpi = (
+        precomputed_kpi
+        if precomputed_kpi is not None
+        else (
+            compute_kpi_demographic_summary(
+                cleaned_register, population=pop_str, period_mode=period_str
+            )
+            if period_str in ["SEM", "Q1", "Q2"]
+            else None
+        )
+    )
+
     if progress_callback:
-        progress_callback(45.0, "Streaming cleaned cohort XML rows for Master & Modular workbooks...")
+        progress_callback(45.0, "Streaming cleaned cohort & DQA OpenXML rows for workbooks...")
 
     static_key = ""
     if input_file_hash and input_file_hash != "N/A":
         static_key = hashlib.sha256(
-            f"{input_file_hash}:{config_hash}:{pop_str}:{mask_identifiers}:dedup_v1".encode()
+            f"{input_file_hash}:{config_hash}:{file_tag}:{mask_identifiers}:dedup_v2".encode()
         ).hexdigest()[:16]
 
     static_cache_dir = out_dir / ".static_cache" / static_key if static_key else None
-    xml_cache_file = static_cache_dir / "register_rows.xml.zlib" if static_cache_dir else None
-    xml_meta_file = static_cache_dir / "register_meta.json" if static_cache_dir else None
+    base_meta = {
+        "input_file_hash": input_file_hash,
+        "config_hash": config_hash,
+        "population": pop_str,
+        "file_tag": file_tag,
+        "mask_identifiers": mask_identifiers,
+    }
 
     register_xml_bytes: bytes | None = None
     total_reg_rows: int | None = None
@@ -264,22 +352,11 @@ def build_reporting_package(
     is_large = len(cleaned_register) > 500
     export_register = cleaned_register
 
-    if is_large and xml_cache_file is not None and xml_meta_file is not None:
-        if xml_cache_file.is_file() and xml_meta_file.is_file():
-            try:
-                meta = json.loads(xml_meta_file.read_text(encoding="utf-8"))
-                if (
-                    meta.get("input_file_hash") == input_file_hash
-                    and meta.get("config_hash") == config_hash
-                    and meta.get("population") == pop_str
-                    and meta.get("mask_identifiers") == mask_identifiers
-                ):
-                    register_xml_bytes = zlib.decompress(xml_cache_file.read_bytes())
-                    total_reg_rows = int(meta["total_reg_rows"])
-                    last_reg_col = str(meta["last_reg_col"])
-                    is_large = total_reg_rows > 501
-            except Exception:
-                register_xml_bytes = None
+    if is_large:
+        cached_reg = _load_xml_cache(static_cache_dir, "register", base_meta)
+        if cached_reg is not None:
+            register_xml_bytes, total_reg_rows, last_reg_col = cached_reg
+            is_large = total_reg_rows > 501
 
     if register_xml_bytes is None:
         export_register = deduplicate_register_by_uic(cleaned_register)
@@ -288,25 +365,58 @@ def build_reporting_package(
             register_xml_bytes, total_reg_rows, last_reg_col = generate_sheet_xml_rows(
                 export_register, mask_identifiers=mask_identifiers
             )
-            if static_cache_dir is not None and xml_cache_file is not None and xml_meta_file is not None:
-                try:
-                    static_cache_dir.mkdir(parents=True, exist_ok=True)
-                    xml_cache_file.write_bytes(zlib.compress(register_xml_bytes, level=1))
-                    xml_meta_file.write_text(
-                        json.dumps(
-                            {
-                                "input_file_hash": input_file_hash,
-                                "config_hash": config_hash,
-                                "population": pop_str,
-                                "mask_identifiers": mask_identifiers,
-                                "total_reg_rows": total_reg_rows,
-                                "last_reg_col": last_reg_col,
-                            }
-                        ),
-                        encoding="utf-8",
-                    )
-                except OSError:
-                    pass
+            _save_xml_cache(
+                static_cache_dir,
+                "register",
+                base_meta,
+                register_xml_bytes,
+                total_reg_rows,
+                last_reg_col,
+            )
+
+    kp_xml_bytes: bytes | None = None
+    total_kp_rows: int | None = None
+    last_kp_col: str | None = None
+    is_kp_large = cleaned_kplhiv is not None and len(cleaned_kplhiv) > 500
+    if is_kp_large:
+        kp_meta = {**base_meta, "kp_sig": _frame_cache_signature(cleaned_kplhiv)}
+        cached_kp = _load_xml_cache(static_cache_dir, "kplhiv", kp_meta)
+        if cached_kp is not None:
+            kp_xml_bytes, total_kp_rows, last_kp_col = cached_kp
+        else:
+            kp_xml_bytes, total_kp_rows, last_kp_col = generate_sheet_xml_rows(
+                cleaned_kplhiv, mask_identifiers=mask_identifiers
+            )
+            _save_xml_cache(
+                static_cache_dir,
+                "kplhiv",
+                kp_meta,
+                kp_xml_bytes,
+                total_kp_rows,
+                last_kp_col,
+            )
+
+    dqa_xml_bytes: bytes | None = None
+    total_dqa_rows: int | None = None
+    last_dqa_col: str | None = None
+    is_dqa_large = dqa_exceptions_df is not None and len(dqa_exceptions_df) > 200
+    if is_dqa_large and dqa_exceptions_df is not None:
+        dqa_meta = {**base_meta, "dqa_sig": _frame_cache_signature(dqa_exceptions_df)}
+        cached_dqa = _load_xml_cache(static_cache_dir, "dqa", dqa_meta)
+        if cached_dqa is not None:
+            dqa_xml_bytes, total_dqa_rows, last_dqa_col = cached_dqa
+        else:
+            dqa_xml_bytes, total_dqa_rows, last_dqa_col = generate_dqa_xml_rows(
+                dqa_exceptions_df
+            )
+            _save_xml_cache(
+                static_cache_dir,
+                "dqa",
+                dqa_meta,
+                dqa_xml_bytes,
+                total_dqa_rows,
+                last_dqa_col,
+            )
 
     # 2. Build Master Multi-Tab Workbook
     master_wb = openpyxl.Workbook()
@@ -334,6 +444,7 @@ def build_reporting_package(
         cleaned_kplhiv,
         mask_identifiers=mask_identifiers,
         config=manager,
+        header_only=is_kp_large,
     )
 
     # Tab 4: DQA Exceptions
@@ -342,6 +453,7 @@ def build_reporting_package(
         "DQA Exceptions",
         exceptions_df=dqa_exceptions_df,
         config=manager,
+        header_only=is_dqa_large,
     )
 
     # Tab 5: KPI Age x Sex Disaggregation (notebook Cell 84)
@@ -353,6 +465,7 @@ def build_reporting_package(
         population=pop_str,
         period_mode=period_str,
         config=manager,
+        precomputed_kpi=resolved_kpi,
     )
 
     if extra_sheets:
@@ -366,16 +479,13 @@ def build_reporting_package(
                     config=manager,
                 )
 
-    master_path = out_dir / f"DATAFLOW_Master_{population.upper()}_{period_mode.upper()}.xlsx"
+    master_path = out_dir / f"DATAFLOW_Master_{file_tag}_{period_mode.upper()}.xlsx"
     master_wb.save(master_path)
     master_wb.close()
     del master_wb
 
     # 3. Build Modular Workbooks for ZIP Package
-    pop_str = population.upper()
-    period_str = period_mode.upper()
-
-    summary_only_path = out_dir / f"01_Summary_{pop_str}_{period_str}.xlsx"
+    summary_only_path = out_dir / f"01_Summary_{file_tag}_{period_str}.xlsx"
     summary_wb = openpyxl.Workbook()
     if summary_wb.active is not None:
         summary_wb.remove(summary_wb.active)
@@ -407,10 +517,36 @@ def build_reporting_package(
         except OSError:
             pass
 
-    cleaned_data_path = out_dir / f"02_Cleaned_Data_{pop_str}.xlsx"
-    reuse_cleaned = _static_artifact_valid(cleaned_data_path)
+    master_injections: dict[str, dict[str, Any]] = {}
     if is_large and register_xml_bytes is not None:
-        if not reuse_cleaned:
+        master_injections["Cleaned Register"] = {
+            "xml_rows_bytes": register_xml_bytes,
+            "total_rows": total_reg_rows,
+            "last_col_letter": last_reg_col,
+            "resolve_styles": False,
+        }
+    if is_kp_large and kp_xml_bytes is not None:
+        master_injections["Cleaned KPLHIV"] = {
+            "xml_rows_bytes": kp_xml_bytes,
+            "total_rows": total_kp_rows,
+            "last_col_letter": last_kp_col,
+            "resolve_styles": False,
+        }
+    if is_dqa_large and dqa_xml_bytes is not None:
+        master_injections["DQA Exceptions"] = {
+            "xml_rows_bytes": dqa_xml_bytes,
+            "total_rows": total_dqa_rows,
+            "last_col_letter": last_dqa_col,
+            "resolve_styles": True,
+        }
+
+    cleaned_data_path = out_dir / f"02_Cleaned_Data_{file_tag}.xlsx"
+    reuse_cleaned = _static_artifact_valid(cleaned_data_path)
+    cleaned_injections: dict[str, dict[str, Any]] = {}
+    if not reuse_cleaned:
+        if (is_large and register_xml_bytes is not None) or (
+            is_kp_large and kp_xml_bytes is not None
+        ):
             cleaned_wb = openpyxl.Workbook()
             if cleaned_wb.active is not None:
                 cleaned_wb.remove(cleaned_wb.active)
@@ -420,7 +556,7 @@ def build_reporting_package(
                 export_register,
                 mask_identifiers=mask_identifiers,
                 config=manager,
-                header_only=True,
+                header_only=is_large,
             )
             export_dataframe_sheet(
                 cleaned_wb,
@@ -428,80 +564,92 @@ def build_reporting_package(
                 cleaned_kplhiv,
                 mask_identifiers=mask_identifiers,
                 config=manager,
-                header_only=False,
+                header_only=is_kp_large,
             )
             cleaned_wb.save(cleaned_data_path)
             cleaned_wb.close()
             del cleaned_wb
-
-        # Stream XML rows into master (and cleaned_data if newly created) concurrently (zlib releases GIL)
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f1 = pool.submit(
-                inject_sheet_xml_bytes,
-                master_path,
+            if is_large and register_xml_bytes is not None:
+                cleaned_injections["Cleaned Register"] = master_injections["Cleaned Register"]
+            if is_kp_large and kp_xml_bytes is not None:
+                cleaned_injections["Cleaned KPLHIV"] = master_injections["Cleaned KPLHIV"]
+        else:
+            cleaned_wb = openpyxl.Workbook(write_only=True)
+            export_dataframe_sheet(
+                cleaned_wb,
                 "Cleaned Register",
-                register_xml_bytes,
-                total_reg_rows,
-                last_reg_col,
+                export_register,
+                mask_identifiers=mask_identifiers,
+                config=manager,
             )
-            f2 = (
-                None
-                if reuse_cleaned
-                else pool.submit(
-                    inject_sheet_xml_bytes,
-                    cleaned_data_path,
-                    "Cleaned Register",
-                    register_xml_bytes,
-                    total_reg_rows,
-                    last_reg_col,
-                )
+            export_dataframe_sheet(
+                cleaned_wb,
+                "Cleaned KPLHIV",
+                cleaned_kplhiv,
+                mask_identifiers=mask_identifiers,
+                config=manager,
             )
-            f1.result()
-            if f2 is not None:
-                f2.result()
-        if not reuse_cleaned:
+            cleaned_wb.save(cleaned_data_path)
+            cleaned_wb.close()
+            del cleaned_wb
             _write_static_meta(cleaned_data_path)
-        del register_xml_bytes
-    elif not reuse_cleaned:
-        cleaned_wb = openpyxl.Workbook(write_only=True)
-        export_dataframe_sheet(
-            cleaned_wb,
-            "Cleaned Register",
-            export_register,
-            mask_identifiers=mask_identifiers,
-            config=manager,
-        )
-        export_dataframe_sheet(
-            cleaned_wb,
-            "Cleaned KPLHIV",
-            cleaned_kplhiv,
-            mask_identifiers=mask_identifiers,
-            config=manager,
-        )
-        cleaned_wb.save(cleaned_data_path)
-        cleaned_wb.close()
-        del cleaned_wb
-        _write_static_meta(cleaned_data_path)
 
-    dqa_path = out_dir / f"03_DQA_Exceptions_{pop_str}.xlsx"
-    if not _static_artifact_valid(dqa_path):
+    dqa_path = out_dir / f"03_DQA_Exceptions_{file_tag}.xlsx"
+    reuse_dqa = _static_artifact_valid(dqa_path)
+    dqa_injections: dict[str, dict[str, Any]] = {}
+    if not reuse_dqa:
         dqa_wb = openpyxl.Workbook()
         if dqa_wb.active is not None:
             dqa_wb.remove(dqa_wb.active)
         export_dqa_exceptions_sheet(
-            dqa_wb, "DQA Exceptions", exceptions_df=dqa_exceptions_df, config=manager
+            dqa_wb,
+            "DQA Exceptions",
+            exceptions_df=dqa_exceptions_df,
+            config=manager,
+            header_only=is_dqa_large,
         )
         dqa_wb.save(dqa_path)
         dqa_wb.close()
         del dqa_wb
-        _write_static_meta(dqa_path)
+        if is_dqa_large and dqa_xml_bytes is not None:
+            dqa_injections["DQA Exceptions"] = master_injections["DQA Exceptions"]
+        else:
+            _write_static_meta(dqa_path)
+
+    pending_jobs: list[tuple[Path, dict[str, dict[str, Any]]]] = []
+    if master_injections:
+        pending_jobs.append((master_path, master_injections))
+    if cleaned_injections:
+        pending_jobs.append((cleaned_data_path, cleaned_injections))
+    if dqa_injections:
+        pending_jobs.append((dqa_path, dqa_injections))
+
+    if pending_jobs:
+        if len(pending_jobs) == 1:
+            target_p, inj_spec = pending_jobs[0]
+            inject_sheets_xml_bytes(target_p, inj_spec)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=len(pending_jobs)) as pool:
+                futures = [
+                    pool.submit(inject_sheets_xml_bytes, target_p, inj_spec)
+                    for target_p, inj_spec in pending_jobs
+                ]
+                for fut in futures:
+                    fut.result()
+
+        if cleaned_injections:
+            _write_static_meta(cleaned_data_path)
+        if dqa_injections:
+            _write_static_meta(dqa_path)
+
+    del register_xml_bytes, kp_xml_bytes, dqa_xml_bytes
 
     # Standalone Age x Sex Disaggregation workbook per D-039
     disagg_path: Path | None = None
     if period_str in ["SEM", "Q1", "Q2"]:
-        disagg_path = out_dir / f"04_Age_Sex_Disaggregation_{pop_str}_{period_str}.xlsx"
+        disagg_path = out_dir / f"04_Age_Sex_Disaggregation_{file_tag}_{period_str}.xlsx"
         disagg_wb = openpyxl.Workbook()
         if disagg_wb.active is not None:
             disagg_wb.remove(disagg_wb.active)
@@ -513,6 +661,7 @@ def build_reporting_package(
             population=pop_str,
             period_mode=period_str,
             config=manager,
+            precomputed_kpi=resolved_kpi,
         )
         disagg_wb.save(disagg_path)
         disagg_wb.close()
@@ -521,11 +670,11 @@ def build_reporting_package(
     # 4. Assemble ZIP Package
     if progress_callback:
         progress_callback(85.0, "Compressing modular reporting files into ZIP archive...")
-    zip_path = out_dir / f"DATAFLOW_Package_{pop_str}_{period_str}.zip"
+    zip_path = out_dir / f"DATAFLOW_Package_{file_tag}_{period_str}.zip"
     zip_compression = zipfile.ZIP_STORED if is_large else zipfile.ZIP_DEFLATED
     extra_wb_path: Path | None = None
     if extra_sheets and pop_str == "CONSOLIDATED":
-        extra_wb_path = out_dir / f"05_Consolidation_Audit_{pop_str}_{period_str}.xlsx"
+        extra_wb_path = out_dir / f"05_Consolidation_Audit_{file_tag}_{period_str}.xlsx"
         extra_wb = openpyxl.Workbook()
         if extra_wb.active is not None:
             extra_wb.remove(extra_wb.active)

@@ -6,6 +6,23 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [1.0.6] - 2026-11-30 — Power BI Sync, UIC Export Deduplication & Fast Period Switching
+
+### Added
+- **Power BI Desktop Integration & OneDrive Sync (`core/powerbi/`):**
+  - Added crash-safe staged publication workflows for Consolidated KVP SEM (`KVP_Register.csv`, `KVP_Summary.xlsx`) and AGYW (`AGYW_Register.csv`, `AGYW_Summary.xlsx`), with schema/cross-file validation, SHA-256 verification, atomic manifest/history rollback, and OneDrive folder sync status reporting.
+  - Added configuration and export publication UI controls (`ui/configuration.py`, `ui/exports.py`, `ui/powerbi_widgets.py`, `AYP/ui/configuration.py`, `AYP/ui/exports.py`).
+- **Centralized Version Metadata (`core/version.py`):**
+  - Unified application version and Git tag rendering (`v1.0.6` / `DATAFLOW v1.0.6`) across KP About, AYP About, global footers, Excel `Run_Metadata`, and Power BI manifests.
+
+### Fixed & Optimized
+- **UIC Export & Power BI Deduplication (`core/deduplication.py`):**
+  - Enforced deterministic deduplication by unique client identifier (`deduplicate_register_by_uic()`) when exporting cleaned registers and publishing to Power BI, preserving cohort parity against indicator summaries.
+- **Period-Switching Performance Optimization (`Q1`, `Q2`, `SEM`):**
+  - Vectorized geography standardization, avoided redundant full-register copies when precomputed summaries are authoritative, cached period-scoped demographic/display computations (`ui/period_cache.py`), and reused cleaned-register OpenXML sheet data across period exports without altering reporting logic.
+
+---
+
 ## [1.0.5] - 2026-11-24 — Multi-Module Platform, Period Engine & Precision Validation
 
 ### Added

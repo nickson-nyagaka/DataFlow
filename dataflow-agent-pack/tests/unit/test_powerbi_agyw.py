@@ -88,7 +88,9 @@ def test_agyw_readiness_rejects_non_sem() -> None:
 
 
 def test_publish_agyw_pipeline_result_end_to_end(tmp_path: Path) -> None:
-    settings = PowerBISettings()
+    od_dir = tmp_path / "OneDrive"
+    od_dir.mkdir()
+    settings = PowerBISettings(onedrive_override_path=str(od_dir), onedrive_poll_interval_seconds=0.1)
     paths, _ = resolve_powerbi_paths(export_dir=tmp_path, powerbi_settings=settings)
     res = _make_mock_agyw_result(rows=3)
 
@@ -101,8 +103,15 @@ def test_publish_agyw_pipeline_result_end_to_end(tmp_path: Path) -> None:
     assert (ds_paths.historical_dir / pub.publication_id / "AGYW_Register.csv").is_file()
     assert (ds_paths.historical_dir / pub.publication_id / "AGYW_Summary.xlsx").is_file()
 
-    wb = openpyxl.load_workbook(ds_paths.latest_summary, read_only=True)
+    from core.powerbi import AGYW_POWERBI_SUMMARY_COLUMNS
+
+    wb = openpyxl.load_workbook(ds_paths.latest_summary, read_only=False)
     assert "Sheet1" in wb.sheetnames
+    ws = wb["Sheet1"]
+    assert len(ws.merged_cells.ranges) == 0
+    rows = list(ws.iter_rows(values_only=True))
+    assert list(rows[0]) == list(AGYW_POWERBI_SUMMARY_COLUMNS)
+    assert len(rows) == 3
     wb.close()
 
     manifest = PublicationManifest.from_file(ds_paths.latest_manifest)
@@ -116,7 +125,9 @@ def test_publish_agyw_pipeline_result_end_to_end(tmp_path: Path) -> None:
 
 
 def test_concurrent_kvp_and_agyw_publication_succeeds_independently(tmp_path: Path) -> None:
-    settings = PowerBISettings()
+    od_dir = tmp_path / "OneDrive"
+    od_dir.mkdir()
+    settings = PowerBISettings(onedrive_override_path=str(od_dir), onedrive_poll_interval_seconds=0.1)
     paths, _ = resolve_powerbi_paths(export_dir=tmp_path, powerbi_settings=settings)
     kvp_res = _make_mock_kvp_result()
     agyw_res = _make_mock_agyw_result()

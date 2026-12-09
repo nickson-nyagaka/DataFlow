@@ -303,7 +303,7 @@ def render_upload() -> None:
         st.markdown("#### 🧭 Select Key Population Processing Mode")
         st.caption(
             "Choose **Process Individual Dataset** for a single typology register, or "
-            "**Consolidate Multiple KP Datasets** to combine all five workbooks (FSW, MSM, PWID, TG, VP)."
+            "**Consolidate Multiple KP Datasets** to combine 2 to 5 KP workbooks implemented in your region (FSW, MSM, PWID, TG, VP)."
         )
         cur_mode = st.session_state.get("kp_processing_mode")
         m_col1, m_col2 = st.columns(2)
@@ -336,7 +336,7 @@ def render_upload() -> None:
                     st.session_state["stage_timings"] = {}
                 st.session_state["kp_processing_mode"] = "CONSOLIDATED"
                 st.rerun()
-            st.caption("Combine all 5 KP workbooks (337-col Register + 72-col KPLHIV) via notebook methodology.")
+            st.caption("Combine 2 to 5 selected KP workbooks (337-col Register + 72-col KPLHIV) via notebook methodology.")
 
     if st.session_state.get("kp_processing_mode") is None:
         st.info("👆 Select a processing mode above to continue.", icon="ℹ️")
@@ -693,12 +693,29 @@ def render_upload() -> None:
 
 
 def _render_consolidated_upload_workflow() -> None:
-    """Renders the 5-dataset Multi-Typology KP Consolidation upload & structural gate."""
+    """Renders regional typology selection (2-5 typologies), uploaders, and structural gate."""
     import pandas as pd
     from core.consolidation import (
         CONSOLIDATION_TYPOLOGIES,
+        MIN_CONSOLIDATION_TYPOLOGIES,
         validate_consolidation_workbooks,
     )
+
+    typology_display = {
+        "FSW": ("FSW", "Female Sex Workers"),
+        "MSM": ("MSM", "Men Who Have Sex With Men"),
+        "PWID": ("PWID", "People Who Inject Drugs"),
+        "TG": ("TG", "Transgender Persons"),
+        "VP": ("VP", "Vulnerable Populations"),
+    }
+
+    default_selected = st.session_state.get("consolidated_selected_typologies")
+    if not isinstance(default_selected, list):
+        default_selected = list(CONSOLIDATION_TYPOLOGIES)
+    for typ in CONSOLIDATION_TYPOLOGIES:
+        sel_key = f"cons_sel_{typ}"
+        if sel_key not in st.session_state:
+            st.session_state[sel_key] = typ in default_selected
 
     uploads: dict[str, tuple[str, bytes]] = dict(
         st.session_state.get("consolidated_uploads") or {}
@@ -706,41 +723,86 @@ def _render_consolidated_upload_workflow() -> None:
 
     with _card_container("consolidated_upload_card"):
         st.markdown('<span class="dfx-stepbadge">Consolidated Mode • Step 1 of 2</span>', unsafe_allow_html=True)
-        st.markdown("#### 📚 Five-Typology Dataset Upload (FSW, MSM, PWID, TG, VP)")
+        st.markdown("#### 📚 Regional KP Typology Selection & Dataset Upload")
         st.caption(
-            "All five KP typology workbooks are required. Each workbook must contain a **337-column Register** "
-            "worksheet and a **72-column KPLHIV** worksheet matching the canonical KP template headers."
+            "Tick the KP typologies implemented in your region (minimum **2**), then upload one workbook per selected typology. "
+            "Each workbook must contain a **337-column Register** sheet and a **72-column KPLHIV** sheet."
         )
 
-        cols_top = st.columns(3)
-        cols_bot = st.columns(2)
-        slot_cols = {
-            "FSW": cols_top[0],
-            "MSM": cols_top[1],
-            "PWID": cols_top[2],
-            "TG": cols_bot[0],
-            "VP": cols_bot[1],
-        }
+        chk_cols = st.columns(len(CONSOLIDATION_TYPOLOGIES))
+        selected_typs: list[str] = []
+        for idx, typ in enumerate(CONSOLIDATION_TYPOLOGIES):
+            code, full_name = typology_display[typ]
+            with chk_cols[idx]:
+                if st.checkbox(
+                    code,
+                    key=f"cons_sel_{typ}",
+                    help=f"Include {full_name} ({typ}) workbook in regional consolidation.",
+                ):
+                    selected_typs.append(typ)
 
-        for typ in CONSOLIDATION_TYPOLOGIES:
-            with slot_cols[typ]:
-                uf = st.file_uploader(
-                    f"{typ} Workbook *",
-                    type=["xlsx", "xlsb", "xls", "xlsm"],
-                    key=f"cons_upload_{typ}",
-                    help=f"Upload the {typ} cohort register (.xlsx or .xlsb) with 337 Register & 72 KPLHIV columns.",
-                )
-                if uf is not None:
-                    uploads[typ] = (uf.name, uf.getvalue())
-                elif typ in uploads:
-                    st.caption(f"Loaded in session: `{uploads[typ][0]}`")
+        st.session_state["consolidated_selected_typologies"] = list(selected_typs)
+
+        col_sel_summary, col_clear = st.columns([4, 1])
+        with col_sel_summary:
+            sel_desc = ", ".join(selected_typs) if selected_typs else "None"
+            st.caption(
+                f"**Active Regional Typologies ({len(selected_typs)}/{len(CONSOLIDATION_TYPOLOGIES)}):** `{sel_desc}`"
+            )
+        with col_clear:
+            if uploads and st.button("🗑️ Clear Uploads", key="btn_cons_clear_uploads", use_container_width=True):
+                for typ_k in CONSOLIDATION_TYPOLOGIES:
+                    st.session_state.pop(f"cons_upload_{typ_k}", None)
+                st.session_state["consolidated_uploads"] = {}
+                st.session_state["consolidated_validation_report"] = None
+                st.rerun()
+
+        if len(selected_typs) < MIN_CONSOLIDATION_TYPOLOGIES:
+            st.warning(
+                f"Select at least **{MIN_CONSOLIDATION_TYPOLOGIES} KP typologies** to consolidate. "
+                "To process a single typology register, choose **1️⃣ Process Individual Dataset** above.",
+                icon="⚠️",
+            )
+        else:
+            st.divider()
+            for row_start in range(0, len(selected_typs), 3):
+                row_slice = selected_typs[row_start : row_start + 3]
+                row_cols = st.columns(len(row_slice))
+                for col, typ in zip(row_cols, row_slice):
+                    _, full_name = typology_display[typ]
+                    with col:
+                        uf = st.file_uploader(
+                            f"{typ} Workbook *",
+                            type=["xlsx", "xlsb", "xls", "xlsm"],
+                            key=f"cons_upload_{typ}",
+                            help=f"Upload the {full_name} ({typ}) register (.xlsx or .xlsb) with 337 Register & 72 KPLHIV columns.",
+                        )
+                        if uf is not None:
+                            uploads[typ] = (uf.name, uf.getvalue())
+                        elif typ in uploads:
+                            st.caption(f"Loaded in session: `{uploads[typ][0]}`")
 
         st.session_state["consolidated_uploads"] = uploads
 
-    missing_typs = [t for t in CONSOLIDATION_TYPOLOGIES if t not in uploads]
+    if len(selected_typs) < MIN_CONSOLIDATION_TYPOLOGIES:
+        st.button(
+            "🚀 Proceed to Data Processing",
+            type="primary",
+            disabled=True,
+            use_container_width=True,
+            key="btn_proceed_cons_locked_min",
+        )
+        return
+
+    active_uploads = {
+        t: uploads[t]
+        for t in selected_typs
+        if t in uploads and uploads[t] and uploads[t][1]
+    }
+    missing_typs = [t for t in selected_typs if t not in active_uploads]
     if missing_typs:
         st.warning(
-            f"**All five workbooks are required before validation can complete.** "
+            f"**Please upload all {len(selected_typs)} selected workbooks before validation can complete.** "
             f"Missing: **{', '.join(missing_typs)}**.",
             icon="⚠️",
         )
@@ -753,24 +815,29 @@ def _render_consolidated_upload_workflow() -> None:
         )
         return
 
-    with st.spinner("Validating all 5 KP workbooks (sheets, 337/72 column counts, headers, duplicates & cross-file alignment)..."):
+    with st.spinner(
+        f"Validating {len(selected_typs)} selected KP workbooks ({', '.join(selected_typs)}) — "
+        "sheets, 337/72 column counts, headers & cross-file alignment..."
+    ):
         val_report = validate_consolidation_workbooks(
-            {t: uploads[t] for t in CONSOLIDATION_TYPOLOGIES}
+            active_uploads, selected_typologies=selected_typs
         )
     st.session_state["consolidated_validation_report"] = val_report
 
     with _card_container("consolidated_validation_table_card"):
-        st.markdown("#### 🔍 Five-Dataset Structural Validation Results")
+        st.markdown(
+            f"#### 🔍 Structural Validation Results ({len(selected_typs)} Selected: {', '.join(selected_typs)})"
+        )
         val_df = pd.DataFrame(val_report.validation_table_rows)
         st.dataframe(val_df, use_container_width=True, hide_index=True)
 
         if not val_report.all_passed:
             st.error(
-                "**Consolidation Processing Locked:** One or more datasets failed structural validation. "
+                "**Consolidation Processing Locked:** One or more selected datasets failed structural validation. "
                 "Inspect the affected typology and worksheet details below.",
                 icon="❌",
             )
-            for typ in CONSOLIDATION_TYPOLOGIES:
+            for typ in selected_typs:
                 ds = val_report.datasets.get(typ)
                 if ds and not ds.passed:
                     with st.expander(f"❌ {typ} — {ds.file_name} (Action Required)", expanded=True):
@@ -795,16 +862,18 @@ def _render_consolidated_upload_workflow() -> None:
             )
             return
 
+    omitted_typs = [t for t in CONSOLIDATION_TYPOLOGIES if t not in selected_typs]
+    omitted_note = f" (Omitted for region: {', '.join(omitted_typs)}.)" if omitted_typs else ""
     st.success(
-        "✅ **All 5 KP workbooks passed strict structural validation** (337-col Register & 72-col KPLHIV). "
-        "Ready to consolidate and process.",
+        f"✅ **All {len(selected_typs)} selected KP workbooks passed strict structural validation** "
+        f"({', '.join(selected_typs)} — 337-col Register & 72-col KPLHIV). Ready to consolidate and process.{omitted_note}",
         icon="🎉",
     )
     st.session_state["population"] = "CONSOLIDATED"
     st.session_state["period_mode"] = "SEM"
     st.session_state["population_explicitly_selected"] = True
     st.session_state["period_explicitly_selected"] = True
-    st.session_state["uploaded_file_name"] = "CONSOLIDATED_KP (FSW, MSM, PWID, TG, VP)"
+    st.session_state["uploaded_file_name"] = f"CONSOLIDATED_KP ({', '.join(selected_typs)})"
     advance_workflow_stage(WorkflowStage.UPLOADED)
 
     if st.button(

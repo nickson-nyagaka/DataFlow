@@ -116,7 +116,7 @@ def render_configuration() -> None:
     from ui.powerbi_widgets import render_powerbi_integration_settings, render_powerbi_targets_section
 
     render_powerbi_integration_settings("kp")
-    render_powerbi_targets_section("KVP")
+    render_powerbi_targets_section("KVP", key_prefix="cfg")
 
     # Standard KRCS Footer
     st.markdown(footer_html(), unsafe_allow_html=True)

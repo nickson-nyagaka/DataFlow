@@ -17,6 +17,7 @@ import re
 from typing import Any
 import streamlit as st
 
+from core.version import get_version_tag
 from core.theme_tokens import (
     ALERT_DARK_BG,
     ALERT_DARK_CODE_BG,
@@ -1939,11 +1940,12 @@ def metric_card_accent_css(key: str, accents: list[str]) -> str:
     return "\n".join(css_rules)
 
 
-def footer_html(version: str = "v1.1.0") -> str:
+def footer_html(version: str | None = None) -> str:
     """Renders the standard KRCS data governance footer."""
+    resolved_version = version if version is not None else get_version_tag()
     return (
         f'<div class="krcs-footer">'
-        f'Kenya Red Cross Society &mdash; Global Fund HIV/TB Key Population Data Platform &bull; {escape_text(version)}<br/>'
+        f'Kenya Red Cross Society &mdash; Global Fund HIV/TB Key Population Data Platform &bull; {escape_text(resolved_version)}<br/>'
         f'Strict Data Governance: All calculations computed in core analytics engine. Local execution only.'
         f'</div>'
     )

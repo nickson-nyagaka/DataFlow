@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from core.version import get_app_version_label, get_version_tag
 from ui.theme import (
     card_container,
     footer_html,
@@ -14,12 +15,16 @@ from ui.theme import (
 
 inject_theme()
 
+ver_tag = get_version_tag()
+ver_label = get_app_version_label()
+
 st.markdown(
     hero_html(
-        title="Adolescents & Young People Module",
+        title=f"Adolescents & Young People Module ({ver_tag})",
         subtitle="Engineered for automated cleaning, clinical validation, and Global Fund reporting for Kenya AYP/AGYW cohorts.",
         eyebrow="ABOUT DATAFLOW AYP",
         badges=[
+            (f"🏷️ Release {ver_tag}", "green"),
             ("🏥 Kenya Red Cross Society", "red"),
             ("🛡️ 100% Offline / Localhost", "green"),
             ("⚡ Python Vectorized", "charcoal"),
@@ -29,9 +34,10 @@ st.markdown(
 )
 
 with section_container("sec_ayp_about_info"):
-    st.markdown("""
+    st.markdown(f"""
     ### System Architecture & Compliance
     
+    - **Application Version:** `{ver_label} (Git Tag: {ver_tag})`
     The **AYP Module** runs on a strictly isolated architecture within DATAFLOW:
     - **Standalone Processing Engine:** Independent from Key Population (KP) typologies.
     - **Dual Tracker Support:** Automated parsing and reconciliation of Integrated Trackers and AYPLHIV tracking workbooks.

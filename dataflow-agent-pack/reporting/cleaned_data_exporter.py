@@ -46,7 +46,7 @@ def mask_identifier(val: Any) -> str:
 
 def apply_identifier_masking(df: pd.DataFrame) -> pd.DataFrame:
     """Returns a copy of the dataframe with all sensitive identifier columns masked."""
-    out = df.copy()
+    out = df.copy(deep=False)
     for col in out.columns:
         col_clean = str(col).lower().strip()
         if any(id_col in col_clean for id_col in IDENTIFIER_COLUMNS):
@@ -214,14 +214,38 @@ def generate_sheet_xml_rows(
     return xml_bytes, total_rows, last_col_letter
 
 
-def inject_sheet_xml_bytes(
+_DIM_TAG_RE = re.compile(rb'<dimension ref="[^"]*"\s*/>')
+_DQA_PROTOTYPE_CELL_RE = re.compile(rb'<c r="([AC][234])"(?:\s+s="(\d+)")?')
+
+
+def _resolve_dqa_styles(orig_sheet_xml: bytes) -> dict[bytes, bytes]:
+    """Extracts openpyxl style indices from DQA prototype rows 2-4."""
+    style_ids: dict[bytes, bytes] = {}
+    for match in _DQA_PROTOTYPE_CELL_RE.finditer(orig_sheet_xml):
+        ref = match.group(1)
+        sid = match.group(2)
+        style_ids[ref] = f' s="{sid.decode("ascii")}"'.encode("ascii") if sid else b""
+
+    return {
+        b"@@CC@@": style_ids.get(b"A2", b""),
+        b"@@CL@@": style_ids.get(b"C2", b""),
+        b"@@MC@@": style_ids.get(b"A3", b""),
+        b"@@ML@@": style_ids.get(b"C3", b""),
+        b"@@DC@@": style_ids.get(b"A4", b""),
+        b"@@DL@@": style_ids.get(b"C4", b""),
+    }
+
+
+def inject_sheets_xml_bytes(
     xlsx_path: Path | str,
-    sheet_name: str,
-    xml_rows_bytes: bytes,
-    total_rows: int | None = None,
-    last_col_letter: str | None = None,
+    sheet_injections: dict[str, dict[str, Any]],
 ) -> None:
-    """Directly splices streaming row XML into an existing .xlsx worksheet file."""
+    """Splices one or more streaming OpenXML sheet payloads into an .xlsx in a single ZIP pass."""
+    if not sheet_injections:
+        return
+
+    import os
+
     path = Path(xlsx_path)
     with zipfile.ZipFile(path, "r") as zin:
         wb_xml = ET.fromstring(zin.read("xl/workbook.xml"))
@@ -231,43 +255,94 @@ def inject_sheet_xml_bytes(
             "main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
             "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
         }
-        target_file: str | None = None
-        for sheet in wb_xml.find("main:sheets", ns):
-            if sheet.attrib.get("name") == sheet_name:
-                r_id = sheet.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
-                target = rel_map.get(r_id, "").lstrip("/")
-                target_file = target if target.startswith("xl/") else f"xl/{target}"
-                break
+        sheets_node = wb_xml.find("main:sheets", ns)
+        sheet_to_target: dict[str, str] = {}
+        if sheets_node is not None:
+            for sheet in sheets_node:
+                sname = sheet.attrib.get("name")
+                if sname in sheet_injections:
+                    r_id = sheet.attrib.get(
+                        "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+                    )
+                    target = rel_map.get(r_id, "").lstrip("/")
+                    sheet_to_target[sname] = target if target.startswith("xl/") else f"xl/{target}"
 
-        if not target_file:
-            raise ValueError(f"Sheet '{sheet_name}' not found in {xlsx_path}")
-
-        orig_sheet_xml = zin.read(target_file)
-        pos = orig_sheet_xml.find(b"</sheetData>")
-        if pos == -1:
-            raise ValueError(f"</sheetData> tag not found in {target_file}")
-
-        if total_rows and last_col_letter:
-            dim_pattern = re.compile(rb'<dimension ref="[^"]*"\s*/>')
-            new_dim = f'<dimension ref="A1:{last_col_letter}{total_rows}"/>'.encode()
-            orig_sheet_xml = dim_pattern.sub(new_dim, orig_sheet_xml, count=1)
-            pos = orig_sheet_xml.find(b"</sheetData>")
+        target_to_spec: dict[str, dict[str, Any]] = {}
+        for sname, spec in sheet_injections.items():
+            tfile = sheet_to_target.get(sname)
+            if not tfile:
+                raise ValueError(f"Sheet '{sname}' not found in {xlsx_path}")
+            target_to_spec[tfile] = spec
 
         tmp_path = path.with_suffix(path.suffix + ".tmp")
-        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
+        with zipfile.ZipFile(
+            tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1
+        ) as zout:
             for item in zin.infolist():
-                if item.filename == target_file:
-                    zinfo = zipfile.ZipInfo(item.filename)
-                    zinfo.compress_type = zipfile.ZIP_DEFLATED
-                    with zout.open(zinfo, "w") as fout:
-                        fout.write(orig_sheet_xml[:pos])
-                        fout.write(xml_rows_bytes)
-                        fout.write(orig_sheet_xml[pos:])
-                else:
+                spec = target_to_spec.get(item.filename)
+                if spec is None:
                     zout.writestr(item, zin.read(item.filename))
+                    continue
 
-    import os
+                orig_sheet_xml = zin.read(item.filename)
+                total_rows = spec.get("total_rows")
+                last_col_letter = spec.get("last_col_letter")
+                if total_rows and last_col_letter:
+                    new_dim = f'<dimension ref="A1:{last_col_letter}{total_rows}"/>'.encode("ascii")
+                    orig_sheet_xml = _DIM_TAG_RE.sub(new_dim, orig_sheet_xml, count=1)
+
+                xml_rows_bytes: bytes = spec["xml_rows_bytes"]
+                if spec.get("resolve_styles"):
+                    token_map = _resolve_dqa_styles(orig_sheet_xml)
+                    for token, style_attr in token_map.items():
+                        if token in xml_rows_bytes:
+                            xml_rows_bytes = xml_rows_bytes.replace(token, style_attr)
+                    row1_end = orig_sheet_xml.find(b"</row>")
+                    if row1_end == -1:
+                        raise ValueError(f"Header </row> tag not found in {item.filename}")
+                    split_start = row1_end + len(b"</row>")
+                    sheetdata_end = orig_sheet_xml.find(b"</sheetData>", split_start)
+                    if sheetdata_end == -1:
+                        raise ValueError(f"</sheetData> tag not found in {item.filename}")
+                    prefix = orig_sheet_xml[:split_start]
+                    suffix = orig_sheet_xml[sheetdata_end:]
+                else:
+                    pos = orig_sheet_xml.find(b"</sheetData>")
+                    if pos == -1:
+                        raise ValueError(f"</sheetData> tag not found in {item.filename}")
+                    prefix = orig_sheet_xml[:pos]
+                    suffix = orig_sheet_xml[pos:]
+
+                total_len = len(prefix) + len(xml_rows_bytes) + len(suffix)
+                force_z64 = total_len > 1_500_000_000
+                # Open by filename so ZipFile applies compresslevel=1 instead of ZipInfo default level 6
+                with zout.open(item.filename, "w", force_zip64=force_z64) as fout:
+                    fout.write(prefix)
+                    fout.write(xml_rows_bytes)
+                    fout.write(suffix)
+
     os.replace(tmp_path, path)
+
+
+def inject_sheet_xml_bytes(
+    xlsx_path: Path | str,
+    sheet_name: str,
+    xml_rows_bytes: bytes,
+    total_rows: int | None = None,
+    last_col_letter: str | None = None,
+) -> None:
+    """Directly splices streaming row XML into an existing .xlsx worksheet file."""
+    inject_sheets_xml_bytes(
+        xlsx_path=xlsx_path,
+        sheet_injections={
+            sheet_name: {
+                "xml_rows_bytes": xml_rows_bytes,
+                "total_rows": total_rows,
+                "last_col_letter": last_col_letter,
+                "resolve_styles": False,
+            }
+        },
+    )
 
 
 def export_dataframe_sheet(
@@ -366,6 +441,15 @@ def export_cleaned_data_workbook(
                 cleaned_register, mask_identifiers=mask_identifiers
             )
 
+        is_kp_large = len(cleaned_kplhiv) > 500
+        kp_xml_bytes = None
+        total_kp_rows = None
+        last_kp_col = None
+        if is_kp_large:
+            kp_xml_bytes, total_kp_rows, last_kp_col = generate_sheet_xml_rows(
+                cleaned_kplhiv, mask_identifiers=mask_identifiers
+            )
+
         wb = openpyxl.Workbook()
         if wb.active is not None:
             wb.remove(wb.active)
@@ -384,17 +468,26 @@ def export_cleaned_data_workbook(
             cleaned_kplhiv,
             mask_identifiers=mask_identifiers,
             config=config,
-            header_only=False,
+            header_only=is_kp_large,
         )
         wb.save(out)
         wb.close()
-        inject_sheet_xml_bytes(
-            out,
-            "Cleaned Register",
-            xml_rows_bytes,
-            total_rows=total_rows,
-            last_col_letter=last_col_letter,
-        )
+        injections: dict[str, dict[str, Any]] = {
+            "Cleaned Register": {
+                "xml_rows_bytes": xml_rows_bytes,
+                "total_rows": total_rows,
+                "last_col_letter": last_col_letter,
+                "resolve_styles": False,
+            }
+        }
+        if is_kp_large and kp_xml_bytes is not None:
+            injections["Cleaned KPLHIV"] = {
+                "xml_rows_bytes": kp_xml_bytes,
+                "total_rows": total_kp_rows,
+                "last_col_letter": last_kp_col,
+                "resolve_styles": False,
+            }
+        inject_sheets_xml_bytes(out, injections)
         return out
 
     wb = openpyxl.Workbook(write_only=True)
