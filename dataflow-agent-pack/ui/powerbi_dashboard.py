@@ -24,9 +24,95 @@ from core.powerbi import (  # noqa: E402
     is_desktop_launch_supported,
     resolve_powerbi_embed_config,
 )
-from ui.theme import card_container, footer_html, hero_html  # noqa: E402
+from core.theme_tokens import (  # noqa: E402
+    CHARCOAL_900,
+    GREEN_500,
+    GREEN_600,
+    GREEN_700,
+    GREEN_800,
+    GREEN_900,
+    WHITE,
+)
+from ui.theme import (  # noqa: E402
+    card_container,
+    footer_html,
+    hero_html,
+    inject_scoped_css,
+)
 
 IFRAME_HEIGHT_PX = 850
+
+
+def _powerbi_link_button_css() -> str:
+    """CSS that renders ``st.link_button`` like the app's themed buttons.
+
+    ``st.link_button`` emits an anchor, which the theme's ``button`` rules do
+    not cover — this mirrors the light/dark button states including hover.
+    """
+    dark = st.session_state.get("theme_mode", "light") == "dark"
+    if dark:
+        base_bg = f"linear-gradient(135deg, {GREEN_600}, {GREEN_700})"
+        base_border = GREEN_900
+        base_color = WHITE
+        hover_bg = f"linear-gradient(135deg, {GREEN_500}, {GREEN_600})"
+        hover_border = GREEN_700
+        active_bg = GREEN_800
+        base_shadow = "0 4px 12px rgba(0, 167, 78, 0.35)"
+        hover_shadow = "0 6px 16px rgba(0, 167, 78, 0.45)"
+    else:
+        base_bg = "rgba(0, 167, 78, 0.08)"
+        base_border = GREEN_600
+        base_color = CHARCOAL_900
+        hover_bg = f"linear-gradient(135deg, {GREEN_700}, {GREEN_800})"
+        hover_border = GREEN_800
+        active_bg = GREEN_900
+        base_shadow = "0 2px 6px rgba(0, 0, 0, 0.05)"
+        hover_shadow = "0 6px 16px rgba(0, 167, 78, 0.35)"
+
+    return f"""
+[data-testid^="stBaseLinkButton"] {{
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 0.4rem !important;
+    background: {base_bg} !important;
+    border: 1.5px solid {base_border} !important;
+    border-radius: 10px !important;
+    color: {base_color} !important;
+    font-weight: 700 !important;
+    padding: 0.45rem 1rem !important;
+    text-decoration: none !important;
+    box-shadow: {base_shadow} !important;
+    transition: all 0.15s ease !important;
+    cursor: pointer !important;
+}}
+[data-testid^="stBaseLinkButton"] *,
+[data-testid^="stBaseLinkButton"] * * {{
+    color: {base_color} !important;
+    font-weight: 700 !important;
+}}
+[data-testid^="stBaseLinkButton"]:hover {{
+    background: {hover_bg} !important;
+    border-color: {hover_border} !important;
+    color: {WHITE} !important;
+    transform: translateY(-1px) !important;
+    box-shadow: {hover_shadow} !important;
+}}
+[data-testid^="stBaseLinkButton"]:hover *,
+[data-testid^="stBaseLinkButton"]:hover * * {{
+    color: {WHITE} !important;
+}}
+[data-testid^="stBaseLinkButton"]:active {{
+    background: {active_bg} !important;
+    border-color: {active_bg} !important;
+    color: {WHITE} !important;
+    transform: translateY(0px) !important;
+}}
+[data-testid^="stBaseLinkButton"]:focus-visible {{
+    outline: 2px solid {GREEN_600} !important;
+    outline-offset: 2px !important;
+}}
+"""
 
 
 def _load_embed_config() -> PowerBIEmbedConfig:
@@ -90,6 +176,8 @@ def render_powerbi_dashboard() -> None:
         _render_not_configured(embed.diagnostic)
         st.markdown(footer_html(), unsafe_allow_html=True)
         return
+
+    inject_scoped_css(_powerbi_link_button_css())
 
     link_col, meta_col = st.columns([1, 4])
     with link_col:

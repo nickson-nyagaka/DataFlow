@@ -145,6 +145,19 @@ def test_app_and_launcher_register_powerbi_dashboard_page() -> None:
         assert '"Reporting"' in src
 
 
+def test_sidebar_lock_css_never_targets_powerbi_dashboard() -> None:
+    """Regression: href*='dashboard' must not grey out powerbi_dashboard."""
+    at = AppTest.from_file(str(_ROOT / "app.py"), default_timeout=30)
+    at.run()
+    assert not at.exception
+    style_blocks = [m.value for m in at.markdown if "stSidebarNavLink" in (m.value or "")]
+    assert style_blocks, "expected sidebar lock CSS to be injected at EMPTY stage"
+    for block in style_blocks:
+        for selector in block.split(","):
+            if "powerbi_dashboard" in selector and ":not(" not in selector:
+                pytest.fail(f"lock selector targets powerbi_dashboard: {selector}")
+
+
 def test_app_starts_cleanly() -> None:
     at = AppTest.from_file(str(_ROOT / "app.py"), default_timeout=30)
     at.run()

@@ -153,7 +153,10 @@ workflow_page_rules = [
 locked_selectors = []
 for p_title, file_slug in workflow_page_rules:
     if not can_access_page(p_title, current_stage):
-        locked_selectors.append(f'a[data-testid="stSidebarNavLink"][href*="{file_slug}"]')
+        locked_selectors.append(
+            'a[data-testid="stSidebarNavLink"]'
+            f'[href*="{file_slug}"]:not([href*="powerbi_dashboard"])'
+        )
 
 if locked_selectors:
     css_rules = ",\n".join(locked_selectors)
