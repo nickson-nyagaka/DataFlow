@@ -57,7 +57,8 @@ def _render_not_configured(diagnostic: str) -> None:
             "- **Local development:** place it in "
             "`.streamlit/secrets.toml` (git-ignored).\n"
             "- **Streamlit Cloud:** add it under "
-            "*App settings → Secrets* as TOML.\n\n"
+            "*App settings → Secrets* as TOML, or set the "
+            "`POWERBI_EMBED_URL` environment variable.\n\n"
             "Contact your Power BI administrator for the secure embed URL."
         )
 

@@ -18,6 +18,22 @@ from core.validation import RULE_DEFINITIONS
 from ui.session import render_access_guard
 from ui.theme import footer_html, hero_html, inject_theme
 
+# Project root (dataflow-agent-pack/) — config files live here regardless of
+# the process working directory (e.g. repo root on Streamlit Cloud).
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _resolve_config_path(relative: str) -> Path:
+    """Resolve a config-relative path anchored at the project root.
+
+    Falls back to the cwd-relative path when the project-root candidate does
+    not exist, preserving local behaviour.
+    """
+    anchored = _PROJECT_ROOT / relative
+    if anchored.exists():
+        return anchored
+    return Path(relative)
+
 
 def render_configuration() -> None:
     inject_theme()
@@ -62,7 +78,8 @@ def render_configuration() -> None:
             options=["FSW", "MSM", "PWID", "TG", "VP"],
             index=0,
         )
-        pop_path = Path("config/populations") / f"{pop_choice.lower()}.yaml"
+        pop_file = f"config/populations/{pop_choice.lower()}.yaml"
+        pop_path = _resolve_config_path(pop_file)
         if pop_path.exists():
             content = pop_path.read_text(encoding="utf-8")
             st.code(content, language="yaml")
@@ -72,7 +89,8 @@ def render_configuration() -> None:
     # Tab 2: Excel Templates
     with tab2:
         st.subheader("2. Excel Reporting Layout Templates")
-        tmpl_path = Path("config/reporting/excel_templates.yaml")
+        tmpl_rel = "config/reporting/excel_templates.yaml"
+        tmpl_path = _resolve_config_path(tmpl_rel)
         if tmpl_path.exists():
             tmpl_content = tmpl_path.read_text(encoding="utf-8")
             st.code(tmpl_content, language="yaml")
@@ -84,7 +102,7 @@ def render_configuration() -> None:
         st.subheader("3. Legacy Compatibility Switches (Decisions D-020..D-028)")
         st.caption("Active bug-compatibility flags isolated from the legacy notebook oracle.")
 
-        compat_path = Path("config/compat.yaml")
+        compat_path = _resolve_config_path("config/compat.yaml")
         if compat_path.exists():
             st.code(compat_path.read_text(encoding="utf-8"), language="yaml")
         else:

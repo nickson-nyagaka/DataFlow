@@ -109,6 +109,34 @@ def test_embedded_dashboard_page_renders_without_exception() -> None:
     assert at.warning or has_link
 
 
+def test_env_var_fallback_when_secrets_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POWERBI_EMBED_URL covers deployments without secrets configured."""
+    monkeypatch.setenv("POWERBI_EMBED_URL", VALID_EMBED_URL)
+    cfg = resolve_powerbi_embed_config(secrets=None)
+    assert cfg.configured is True
+    assert cfg.embed_url == VALID_EMBED_URL
+
+
+def test_secrets_take_precedence_over_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("POWERBI_EMBED_URL", "https://evil.example.com/x")
+    secrets = {"powerbi": {"embed_url": VALID_EMBED_URL}}
+    cfg = resolve_powerbi_embed_config(secrets=secrets)
+    assert cfg.configured is True
+    assert cfg.embed_url == VALID_EMBED_URL
+
+
+def test_powerbi_dashboard_page_is_never_locked() -> None:
+    """The embedded dashboard must be reachable at every workflow stage."""
+    from core.workflow_manager import WorkflowStage, can_access_page
+
+    for stage in WorkflowStage:
+        assert can_access_page("Power BI Dashboard", stage) is True
+
+
 def test_app_and_launcher_register_powerbi_dashboard_page() -> None:
     """Both entry points register the embedded dashboard page."""
     for entry in ("app.py", "launcher.py"):

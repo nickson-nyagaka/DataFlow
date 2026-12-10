@@ -3,13 +3,20 @@
 Pure-Python module with zero Streamlit dependencies. The embed URL is a
 viewer link (not a credential), but it is still resolved through Streamlit
 secrets so it can be rotated per environment without code changes.
+
+Resolution order:
+1. ``powerbi.embed_url`` in Streamlit secrets.
+2. ``POWERBI_EMBED_URL`` environment variable (Streamlit Cloud env vars).
 """
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+EMBED_URL_ENV_VAR = "POWERBI_EMBED_URL"
 
 ALLOWED_EMBED_HOST = "app.powerbi.com"
 EMBED_PATH_PREFIX = "/reportEmbed"
@@ -108,10 +115,12 @@ def resolve_powerbi_embed_config(
     secrets: Any = None,
     embed_url: str | None = None,
 ) -> PowerBIEmbedConfig:
-    """Resolves embed config from an explicit URL or a secrets mapping."""
-    raw = (
-        embed_url
-        if embed_url is not None
-        else extract_embed_url_from_secrets(secrets)
-    )
+    """Resolves embed config from an explicit URL, secrets, or env var."""
+    raw = embed_url
+    if raw is None:
+        raw = extract_embed_url_from_secrets(secrets)
+    if raw is None:
+        env_val = os.environ.get(EMBED_URL_ENV_VAR)
+        if isinstance(env_val, str) and env_val.strip():
+            raw = env_val.strip()
     return parse_powerbi_embed_url(raw)

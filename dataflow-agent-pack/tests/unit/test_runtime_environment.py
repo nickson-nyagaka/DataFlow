@@ -134,6 +134,17 @@ def test_cloud_env_gateway_shows_view_only_card(
     assert not any("Publish" in label for label in all_labels)
 
 
+def test_configuration_page_resolves_config_from_repo_root_cwd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: Streamlit Cloud runs with cwd=repo root, not package."""
+    monkeypatch.chdir(_ROOT.parent)
+    at = _cfg_app()
+    at.run()
+    assert not at.exception
+    assert not any("not found" in (w.value or "") for w in at.warning)
+
+
 def test_secrets_toml_is_git_ignored() -> None:
     """Streamlit secrets must never be committable."""
     for gitignore in (_ROOT / ".gitignore", _ROOT.parent / ".gitignore"):

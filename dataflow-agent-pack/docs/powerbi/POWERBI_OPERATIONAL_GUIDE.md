@@ -43,4 +43,4 @@ DataFlow detects the runtime environment to separate local management from cloud
 - `DATAFLOW_ENV=cloud` — view-only: the embedded Power BI Service report (**Reporting → Power BI Dashboard**) is available; all PBIX management, publication, targets, history, and filesystem-path controls are hidden.
 - **Default (unset):** Windows → `local`; Linux/other → `cloud`. Unrecognised values fall back to the platform default, so a typo never breaks a deployment.
 
-For Streamlit Cloud, set `DATAFLOW_ENV=cloud` in the app's environment variables (optional — the Linux platform default already resolves to `cloud`) and configure the `[powerbi] embed_url` secret. Never commit `.streamlit/secrets.toml`.
+For Streamlit Cloud, set `DATAFLOW_ENV=cloud` in the app's environment variables (optional — the Linux platform default already resolves to `cloud`) and configure the embed URL either as the `[powerbi] embed_url` secret under *App settings → Secrets* or as the `POWERBI_EMBED_URL` environment variable (secrets take precedence). Never commit `.streamlit/secrets.toml`.
