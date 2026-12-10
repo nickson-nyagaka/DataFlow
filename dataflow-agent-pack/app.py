@@ -39,6 +39,9 @@ pages = {
         st.Page("ui/analytics.py", title="Analytics", icon=":material/analytics:"),
         st.Page("ui/exports.py", title="Export Reports", icon=":material/download:"),
     ],
+    "Reporting": [
+        st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
+    ],
     "System": [
         st.Page("ui/configuration.py", title="Configuration", icon=":material/settings:"),
         st.Page("ui/about.py", title="About", icon=":material/info:"),

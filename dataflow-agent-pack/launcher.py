@@ -141,6 +141,9 @@ elif active_module == "KP":
             st.Page("ui/analytics.py", title="Analytics", icon=":material/analytics:"),
             st.Page("ui/exports.py", title="Export Reports", icon=":material/download:"),
         ],
+        "Reporting": [
+            st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
+        ],
         "System": [
             st.Page("ui/configuration.py", title="Configuration", icon=":material/settings:"),
             st.Page("ui/about.py", title="About", icon=":material/info:"),
@@ -299,6 +302,9 @@ elif active_module == "AYP":
             st.Page("AYP/ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
             st.Page("AYP/ui/analytics.py", title="Analytics", icon=":material/analytics:"),
             st.Page("AYP/ui/exports.py", title="Export Reports", icon=":material/download:"),
+        ],
+        "Reporting": [
+            st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
         ],
         "System": [
             st.Page("AYP/ui/configuration.py", title="Configuration", icon=":material/settings:"),

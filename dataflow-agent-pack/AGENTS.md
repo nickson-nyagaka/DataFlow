@@ -1,4 +1,4 @@
-# AGENTS.md — DATAFLOW standing rules (v2: release, hardening and stress-test mode)
+<!-- # AGENTS.md — DATAFLOW standing rules (v2: release, hardening and stress-test mode)
 
 DATAFLOW v1 is built and every build phase (0–7) has been approved by the Owner. The system is now under **change control**.
 Your job is no longer to build across phases. It is to **test, harden and carefully improve a released system without changing its numbers by accident.**
@@ -76,4 +76,4 @@ If sources conflict, follow the higher one and record the conflict in `docs/OPEN
 - No placeholder tests, no hardcoded expected values copied from the output being tested.
 
 ## 9. Git and communication
-Branch `wp/<id>-<slug>`; small commits; tag `wp-<id>-submitted`; the Owner merges and tags approval. Plain English; lead with what you did, what you verified, what you need. Questions → `docs/OPEN_QUESTIONS.md`; decisions → `docs/DECISION_LOG.md`; findings → `docs/stress/FINDINGS.md`. If stuck after three genuine attempts, write the blocker with evidence and stop that task.
+Branch `wp/<id>-<slug>`; small commits; tag `wp-<id>-submitted`; the Owner merges and tags approval. Plain English; lead with what you did, what you verified, what you need. Questions → `docs/OPEN_QUESTIONS.md`; decisions → `docs/DECISION_LOG.md`; findings → `docs/stress/FINDINGS.md`. If stuck after three genuine attempts, write the blocker with evidence and stop that task. -->

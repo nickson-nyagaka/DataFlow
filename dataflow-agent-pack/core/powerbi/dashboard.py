@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.config_models import PowerBISettings
+from core.environment import DataFlowEnvironment, get_dataflow_environment
 from core.powerbi.config import resolve_powerbi_paths
 
 logger = logging.getLogger("dataflow.powerbi.dashboard")
@@ -160,6 +161,19 @@ def resolve_dashboard_pbix_path(
     )
 
 
+def is_desktop_launch_supported() -> bool:
+    """True only in local Windows deployments where Power BI Desktop can launch.
+
+    Requires both ``DATAFLOW_ENV=local`` (or the Windows platform default) and
+    a Windows host. Cloud/Linux deployments must never attempt ``os.startfile``;
+    they should use the embedded Power BI Service dashboard instead.
+    """
+    return (
+        get_dataflow_environment() is DataFlowEnvironment.LOCAL
+        and sys.platform.startswith("win")
+    )
+
+
 def open_powerbi_dashboard(
     pbix_path: str | Path | None = None,
     powerbi_settings: PowerBISettings | None = None,
@@ -203,11 +217,11 @@ def open_powerbi_dashboard(
         target = resolution.pbix_path.resolve()
 
     launch_fn = starter or getattr(os, "startfile", None)
-    if launch_fn is None or (starter is None and not sys.platform.startswith("win")):
+    if launch_fn is None or (starter is None and not is_desktop_launch_supported()):
         return DashboardLaunchResult(
             launched=False,
             pbix_path=target,
-            message="Automatic desktop launch is only supported on Windows.",
+            message="Automatic desktop launch is only supported on local Windows deployments.",
             error=f"Open '{target}' manually in Power BI Desktop.",
         )
 

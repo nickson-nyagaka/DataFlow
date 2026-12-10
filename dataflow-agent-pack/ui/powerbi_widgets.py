@@ -15,6 +15,7 @@ if not sys.path or sys.path[0] != _ROOT:
 import streamlit as st  # noqa: E402
 
 from core.config_models import PowerBISettings  # noqa: E402
+from core.environment import is_local_environment  # noqa: E402
 from core.powerbi import (
     DatasetLockError,
     PowerBIValidationError,
@@ -28,6 +29,7 @@ from core.powerbi import (
     get_kvp_publication_status,
     get_restoration_history,
     get_targets_status,
+    is_desktop_launch_supported,
     is_onedrive_running,
     list_historical_publications,
     load_published_summary_preview,
@@ -49,13 +51,38 @@ from ui.download_helpers import format_file_size, render_deferred_download_butto
 from ui.theme import card_container  # noqa: E402
 
 
+def _render_powerbi_local_only_notice() -> None:
+    """Subtle notice shown in cloud deployments where Power BI is view-only."""
+    st.caption(
+        "🔒 Power BI dataset management is available only in local (Windows) deployments. "
+        "The live report is on the **Power BI Dashboard** page.",
+    )
+
+
+def _powerbi_management_enabled() -> bool:
+    """True only in local deployments; cloud environments are view-only."""
+    return is_local_environment()
+
+
 def render_open_powerbi_dashboard_button(
     key_prefix: str = "default",
     *,
     button_type: str = "secondary",
     show_status_caption: bool = True,
 ) -> None:
-    """Render a button that opens the configured or root .pbix workbook in Power BI Desktop."""
+    """Render a button that opens the configured or root .pbix workbook in Power BI Desktop.
+
+    Desktop launch is Windows-only. On Linux/cloud deployments a descriptive
+    caption is shown instead so no code path attempts ``os.startfile``.
+    """
+    if not is_desktop_launch_supported():
+        st.caption(
+            "📊 **Power BI Desktop launch is only available in local Windows deployments.** "
+            "View the live report on the **Power BI Dashboard** page instead.",
+            help="The embedded Power BI Service dashboard is available under Reporting → Power BI Dashboard.",
+        )
+        return
+
     resolution = resolve_dashboard_pbix_path()
     if show_status_caption:
         if resolution.exists and resolution.pbix_path is not None:
@@ -92,6 +119,15 @@ def render_sidebar_powerbi_launcher(key_prefix: str = "sidebar") -> None:
 
 def render_gateway_powerbi_section() -> None:
     """Render the Power BI Executive Dashboard launcher card on the Gateway screen."""
+    if not _powerbi_management_enabled():
+        with card_container("card_gateway_powerbi"):
+            st.markdown("### 📊 Power BI Executive Dashboard")
+            st.caption(
+                "The live Power BI Service report is available inside each module "
+                "under **Reporting → Power BI Dashboard**."
+            )
+        return
+
     resolution = resolve_dashboard_pbix_path()
     kvp_status = get_kvp_publication_status()
     agyw_status = get_agyw_publication_status()
@@ -133,6 +169,10 @@ def render_gateway_powerbi_section() -> None:
 
 def render_powerbi_integration_settings(key_prefix: str = "kp") -> None:
     """Renders the Power BI Integration & OneDrive settings section."""
+    if not _powerbi_management_enabled():
+        _render_powerbi_local_only_notice()
+        return
+
     st.divider()
     st.subheader("Power BI Integration & OneDrive Settings")
     st.caption(
@@ -345,6 +385,10 @@ def _render_powerbi_targets_fragment(ds: str, kp: str) -> None:
 
 def render_powerbi_targets_section(dataset: str, key_prefix: str = "default") -> None:
     """Renders the Power BI Targets template download, upload, validation, and preview UI."""
+    if not _powerbi_management_enabled():
+        _render_powerbi_local_only_notice()
+        return
+
     ds = dataset.strip().upper()
     kp = f"{key_prefix}_{ds.lower()}"
     st.divider()
@@ -455,6 +499,10 @@ def _render_powerbi_history_fragment(ds: str) -> None:
 
 def render_powerbi_history_section(dataset: str) -> None:
     """Renders Publication History, OneDrive Sync Recheck, and Restoration UI."""
+    if not _powerbi_management_enabled():
+        _render_powerbi_local_only_notice()
+        return
+
     ds = dataset.strip().upper()
     st.subheader(f"Publication History & Recovery ({ds})")
     _render_powerbi_history_fragment(ds)
@@ -608,6 +656,10 @@ def render_powerbi_publish_section(
     key_prefix: str = "exports",
 ) -> None:
     """Render the isolated Publish to Power BI section for KVP or AGYW."""
+    if not _powerbi_management_enabled():
+        _render_powerbi_local_only_notice()
+        return
+
     ds = dataset.strip().upper()
     cfg = _PUBLISH_DATASET_CONFIG[ds]
     st.subheader(cfg["subheader"])
@@ -634,6 +686,9 @@ def render_powerbi_summary_preview(
     settings_path: str = "config/settings.yaml",
 ) -> None:
     """Renders a collapsed-by-default preview of the currently published Power BI summary."""
+    if not _powerbi_management_enabled():
+        return
+
     _ = key_prefix
     ds = dataset.strip().upper()
     paths, _ = resolve_powerbi_paths(settings_path=settings_path)

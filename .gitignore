@@ -38,3 +38,7 @@ private_data/
 # Exception ONLY for synthetic unit/integration test fixtures
 !dataflow-agent-pack/tests/synthetic/fixtures/**/*
 !tests/synthetic/fixtures/**/*
+
+# Streamlit secrets (STRICT: Never commit)
+.streamlit/secrets.toml
+secrets.toml

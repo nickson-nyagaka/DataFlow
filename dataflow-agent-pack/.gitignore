@@ -37,3 +37,7 @@ private_data/
 
 # Exception ONLY for synthetic unit/integration test fixtures
 !tests/synthetic/fixtures/**/*
+
+# Streamlit secrets (STRICT: Never commit)
+.streamlit/secrets.toml
+secrets.toml

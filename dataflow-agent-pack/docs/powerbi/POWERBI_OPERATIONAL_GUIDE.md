@@ -34,3 +34,13 @@ Outputs are written to `runtime/exports/PowerBI/Latest/`:
 ## 4. Recovery & Restoration
 
 - Use **Publication History & Recovery** on the Export Reports page to inspect past versions, recheck OneDrive sync, recover a missing/corrupted `Latest/` from valid history, or restore a previous valid version.
+
+## 5. Deployment Environments (DATAFLOW_ENV)
+
+DataFlow detects the runtime environment to separate local management from cloud viewing:
+
+- `DATAFLOW_ENV=local` — full functionality: Power BI Desktop launch, dataset publication, targets upload, OneDrive sync, and configuration panels.
+- `DATAFLOW_ENV=cloud` — view-only: the embedded Power BI Service report (**Reporting → Power BI Dashboard**) is available; all PBIX management, publication, targets, history, and filesystem-path controls are hidden.
+- **Default (unset):** Windows → `local`; Linux/other → `cloud`. Unrecognised values fall back to the platform default, so a typo never breaks a deployment.
+
+For Streamlit Cloud, set `DATAFLOW_ENV=cloud` in the app's environment variables (optional — the Linux platform default already resolves to `cloud`) and configure the `[powerbi] embed_url` secret. Never commit `.streamlit/secrets.toml`.
