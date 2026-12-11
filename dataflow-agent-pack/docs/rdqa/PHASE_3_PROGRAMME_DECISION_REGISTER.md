@@ -55,3 +55,21 @@ responsible M&E/programme owner.
 > single HTS verification row per educator/period. Confirm whether the
 > export must reproduce both template rows or whether the consolidated row
 > (with scope metadata) is acceptable.
+
+---
+
+## Phase 4 update — evidence gathered (no approvals yet)
+
+Phase 4A profiled the real register (`KVP_Register.csv`, 186,480 rows):
+the `region` field contains exactly **LER (62,827), NRR (40,307), WKR
+(37,951), COR (37,412), NER (7,983)** — there is **no literal "Nairobi"
+value**. This sharpens D-04: the question is whether "Nairobi" in the
+template maps to the **LER** code (most plausible — LER is the largest
+region and plausibly the Nairobi metro group), or whether the template's
+wording is stale and should read "LER and COR". Until answered, PWID
+pilot outputs must be reviewed with the census/sample split shown
+explicitly. **No rule changed.**
+
+Status of all D-01…D-14: **still pending programme answers** — Phase 4
+prepared briefs (§decision briefs above) and the stakeholder package;
+no approver has responded yet. Decisions remain blocked, not assumed.
