@@ -201,3 +201,20 @@ class TestExport:
         sample = pd.DataFrame({"a": [1, 2], "_rdqa_record_id": ["X", "Y"]})
         wb = build_rdqa_workbook(sample, self._version(), [], {}, {"k": "v"})
         assert "Sampled Records" in wb.sheetnames
+
+    def test_sizing_results_with_list_notes_export(self, tmp_path):
+        """Regression: sizing_results notes are lists — must serialize, not crash."""
+        version = self._version()
+        object.__setattr__(version, "sizing_results", [{
+            "group": "ALL", "region_group": None, "eligible": 500,
+            "required_n": 384, "rule_kind": "pct_min", "rule_text": "10% or minimum 384",
+            "notes": ["Minimum 384 applied (10% = 50)."], "domain_note": "",
+        }])
+        sample = pd.DataFrame({"a": [1], "_rdqa_record_id": ["X"]})
+        out = write_rdqa_workbook(
+            tmp_path / "rdqa.xlsx", sample, version, [], {}, {"k": "v"},
+        )
+        wb = load_workbook(out)
+        ws2 = wb["Sampling Summary"]
+        texts = [str(c.value) for row in ws2.iter_rows() for c in row if c.value]
+        assert any("Minimum 384 applied" in t for t in texts)

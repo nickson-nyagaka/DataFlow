@@ -7,6 +7,7 @@ are untouched.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,8 @@ def _write_frame(ws, df: pd.DataFrame, title: str | None = None, start_row: int 
             v = row[col]
             if isinstance(v, float) and pd.isna(v):
                 v = None
+            elif isinstance(v, (list, dict, tuple, set)):
+                v = json.dumps(v, default=str)
             ws.cell(row=r, column=j, value=v)
         r += 1
     if len(df.columns) > 0 and len(df) > 0:
@@ -127,7 +130,12 @@ def build_rdqa_workbook(
         r += 1
         for _, row in size_df.iterrows():
             for j, col in enumerate(size_df.columns, start=1):
-                ws2.cell(row=r, column=j, value=row[col] if pd.notna(row[col]) else "")
+                v = row[col]
+                if isinstance(v, (list, dict, tuple, set)):
+                    v = json.dumps(v, default=str)
+                elif pd.isna(v):
+                    v = ""
+                ws2.cell(row=r, column=j, value=v)
             r += 1
     # Allocation table
     if version.allocation:
