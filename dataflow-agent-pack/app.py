@@ -38,6 +38,7 @@ pages = {
         st.Page("ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
         st.Page("ui/analytics.py", title="Analytics", icon=":material/analytics:"),
         st.Page("ui/exports.py", title="Export Reports", icon=":material/download:"),
+        st.Page("ui/rdqa_sampling.py", title="RDQA Sampling", icon=":material/fact_check:"),
     ],
     "Reporting": [
         st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
@@ -149,6 +150,7 @@ workflow_page_rules = [
     ("Dashboard", "dashboard"),
     ("Analytics", "analytics"),
     ("Export Reports", "exports"),
+    ("RDQA Sampling", "rdqa"),
 ]
 locked_selectors = []
 for p_title, file_slug in workflow_page_rules:

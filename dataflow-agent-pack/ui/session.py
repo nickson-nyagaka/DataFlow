@@ -94,6 +94,7 @@ def init_session_state() -> None:
         "consolidated_uploads": {},
         "consolidated_validation_report": None,
         "consolidation_audit": None,
+        "rdqa": None,
     }
 
     for key, val in defaults.items():
@@ -164,6 +165,7 @@ def reset_session() -> None:
     st.session_state["consolidated_uploads"] = {}
     st.session_state["consolidated_validation_report"] = None
     st.session_state["consolidation_audit"] = None
+    st.session_state["rdqa"] = None
     st.session_state["block_on_critical"] = False
     st.session_state["mask_identifiers"] = False
     st.session_state["pipeline_result"] = None

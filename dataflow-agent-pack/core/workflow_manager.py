@@ -43,6 +43,7 @@ _PAGE_REQUIRED_STAGE: dict[str, WorkflowStage] = {
     "Dashboard": WorkflowStage.DQA_REVIEWED,
     "Analytics": WorkflowStage.DASHBOARD_VIEWED,
     "Export Reports": WorkflowStage.ANALYTICS_VIEWED,
+    "RDQA Sampling": WorkflowStage.PROCESSED,
 }
 
 # Preceding stage names for informative rejection messages
@@ -52,6 +53,7 @@ _PAGE_PRECEDING_STAGE_NAME: dict[str, str] = {
     "Dashboard": "Data Quality review",
     "Analytics": "Dashboard",
     "Export Reports": "Analytics",
+    "RDQA Sampling": "Data Quality review",
 }
 
 # Page script path mapping for Streamlit st.switch_page
@@ -62,6 +64,7 @@ PAGE_SCRIPT_PATHS: dict[str, str] = {
     "Dashboard": "ui/dashboard.py",
     "Analytics": "ui/analytics.py",
     "Export Reports": "ui/exports.py",
+    "RDQA Sampling": "ui/rdqa_sampling.py",
     "Configuration": "ui/configuration.py",
     "About": "ui/about.py",
 }

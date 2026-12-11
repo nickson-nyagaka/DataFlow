@@ -1,0 +1,640 @@
+"""RDQA Sampling & Quarterly Indicator Verification — Streamlit page.
+
+Workflow: dataset summary -> population -> generate stratified sample ->
+inspect records -> optional manual selection -> confirm & lock -> quarterly
+indicator calculation by Peer Educator -> Excel export.
+
+Reuses the processed pipeline result (cleaned + analyzed register). Sampling
+and indicator logic live in the ``rdqa`` package; this file is orchestration
+and presentation only.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from rdqa.audit import RdqaAuditLogger
+from rdqa.export import write_rdqa_workbook
+from rdqa.fields import demographic_columns, resolve_columns
+from rdqa.indicators import (
+    INDICATOR_REGISTRY,
+    available_indicators,
+    compute_indicator_results,
+    results_to_frame,
+)
+from rdqa.sampling import (
+    EDUCATOR_COL,
+    RECORD_ID_COL,
+    apply_population_and_filters,
+    build_manual_version,
+    confirm_version,
+    generate_sample,
+    prepare_frame,
+    sampling_domains,
+)
+from rdqa.sizing import compute_sample_size
+from ui.download_helpers import render_deferred_download_button
+from ui.session import get_active_pipeline_result, render_access_guard
+
+PAGE_NAME = "RDQA Sampling"
+AUDIT_LOG = Path("runtime/audit/rdqa_log.jsonl")
+MANUAL_PAGE_SIZE = 50
+
+SUPPORTED_KP = {"FSW", "MSM", "PWID", "TG"}
+VP_OPTIONS = ["FFX", "TRUCKERS"]
+
+
+def _state() -> dict[str, Any]:
+    if "rdqa" not in st.session_state:
+        st.session_state["rdqa"] = {
+            "population": None,
+            "seed": random.randint(1, 2_000_000_000),
+            "work": None,
+            "eligible": None,
+            "prep_report": None,
+            "applied": None,
+            "sample_df": None,
+            "version_draft": None,
+            "versions": [],
+            "locked": None,
+            "mode": "auto",
+            "manual_ids": set(),
+            "manual_page": 0,
+            "indicator_rows": [],
+            "indicator_warnings": [],
+            "context_key": None,
+            "demo_cols": [],
+        }
+    return st.session_state["rdqa"]
+
+
+def _reset_for_context(state: dict[str, Any], key: str) -> None:
+    if state["context_key"] != key:
+        state.update({
+            "population": None, "work": None, "eligible": None,
+            "prep_report": None, "applied": None, "sample_df": None,
+            "version_draft": None, "versions": [], "locked": None,
+            "mode": "auto", "manual_ids": set(), "manual_page": 0,
+            "indicator_rows": [], "indicator_warnings": [],
+            "demo_cols": [], "context_key": key,
+        })
+
+
+def _population_options(result_population: str | None, work: pd.DataFrame | None) -> list[str]:
+    pop = (result_population or "").strip().upper()
+    opts: list[str] = []
+    if pop == "VP":
+        opts.extend(VP_OPTIONS)
+    elif pop in SUPPORTED_KP:
+        opts.append(pop)
+    else:
+        opts.extend(["FSW", "MSM", "PWID", "TG", "FFX", "TRUCKERS"])
+    # AGYW intentionally absent — unresolved master-sample sizing.
+    if work is not None:
+        resolved = resolve_columns(work, ["population_type"])
+        if resolved["population_type"] is None and pop == "VP":
+            st.warning(
+                "No population-type column (e.g. 'Key/Vulnerable population Type') "
+                "was found; FFX/Truckers cannot be separated."
+            )
+    return opts
+
+
+def render_rdqa_page() -> None:
+    st.title("RDQA Sampling & Indicator Verification")
+    st.caption(
+        "Stratified sampling by Peer Educator, manual sample review, locked "
+        "sample versions, and quarterly indicator verification using existing "
+        "DataFlow calculations."
+    )
+
+    result = get_active_pipeline_result()
+    if result is None:
+        st.warning(
+            "No processed dataset is available. Complete **Upload Data** and "
+            "**Processing** first — RDQA reuses the cleaned, analyzed register."
+        )
+        return
+
+    state = _state()
+    context_key = f"{getattr(result, 'input_file_hash', '')}|{result.population}"
+    _reset_for_context(state, context_key)
+
+    analyzed = result.cleaned_register
+    if analyzed is None or analyzed.empty:
+        st.error("The processed register is empty; nothing to sample.")
+        return
+
+    audit = RdqaAuditLogger(AUDIT_LOG)
+    source_name = getattr(result, "input_file_name", "") or ""
+
+    # ---------- Step 1: dataset summary ----------
+    st.header("1. Dataset")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Source file", source_name or "unknown")
+    c2.metric("Analyzed records", f"{len(analyzed):,}")
+    c3.metric("Dataset population", result.population)
+    c4.metric("Period mode", result.period_mode)
+
+    # ---------- Step 2: population ----------
+    st.header("2. Population")
+    # Build working frame once per context (adds stable record IDs).
+    if state["work"] is None:
+        with st.spinner("Preparing RDQA frame (record IDs, educator, duplicates)..."):
+            work, prep_report = prepare_frame(analyzed, "FSW")  # population arg unused for IDs
+            state["work"] = work
+            state["prep_report"] = prep_report
+            state["demo_cols"] = demographic_columns(work)
+
+    work: pd.DataFrame = state["work"]
+    prep: dict[str, Any] = state["prep_report"]
+
+    pop_col = st.selectbox(
+        "RDQA population",
+        options=_population_options(result.population, work) + ["AGYW (blocked)"],
+        key="rdqa_pop_select",
+    )
+    if pop_col.startswith("AGYW"):
+        st.info(
+            "**AGYW sampling is not activated.** The AGYW master-sample size is an "
+            "unresolved programme decision (Phase 0 decision register D7). No "
+            "sampling rule has been applied."
+        )
+        return
+    population = pop_col.strip().upper()
+    if population != state["population"]:
+        state["population"] = population
+        state.update({"eligible": None, "sample_df": None, "version_draft": None,
+                      "locked": None, "versions": [], "manual_ids": set(),
+                      "indicator_rows": [], "mode": "auto"})
+        audit.log("population_selected", population=population, file=source_name)
+
+    resolved = resolve_columns(work, ["peer_educator", "region", "population_type", "record_id"])
+    st.caption(
+        f"Fields — record ID: `{resolved['record_id']}`, educator: "
+        f"`{resolved['peer_educator']}`, region: `{resolved['region']}`, "
+        f"population type: `{resolved['population_type']}`"
+    )
+
+    # Field/exclusion summary
+    ex = prep["exclusions"]
+    st.markdown(
+        f"**Frame report:** {len(work):,} analyzed records — "
+        f"missing UIC: {ex.get('missing_uic', 0):,}, "
+        f"unresolved duplicate UIC rows: {ex.get('duplicate_uic_unresolved', 0):,} "
+        f"({prep.get('duplicate_uic_count', 0)} UIC groups, excluded pending authorized resolution), "
+        f"educators detected: {work[EDUCATOR_COL].nunique():,}"
+    )
+
+    # ---------- Step 3: eligible frame ----------
+    if state["eligible"] is None or state.get("_eligible_pop") != population:
+        with st.spinner("Computing eligible population..."):
+            eligible, applied = apply_population_and_filters(work, population)
+            state["eligible"] = eligible
+            state["applied"] = applied
+            state["_eligible_pop"] = population
+            # Sizing preview per domain
+            domains = sampling_domains(population, eligible, resolved["region"])
+            sizing_rows = []
+            state["domains"] = domains
+            for d in domains:
+                dom = eligible[d["mask"]]
+                sz = compute_sample_size(population, len(dom), region_group=d["region_group"])
+                sizing_rows.append({
+                    "Group": d["group"], "Region Group": d["region_group"] or "-",
+                    "Eligible": sz.eligible_count, "Required N": sz.required_n,
+                    "Rule": sz.rule_text,
+                })
+            state["sizing_preview"] = pd.DataFrame(sizing_rows)
+        audit.log("eligible_frame_built", population=population,
+                  eligible=len(eligible), file=source_name)
+
+    eligible: pd.DataFrame = state["eligible"]
+    applied: dict[str, Any] = state["applied"]
+    st.dataframe(state["sizing_preview"], use_container_width=True, hide_index=True)
+
+    if eligible.empty:
+        st.error("No eligible records for the selected population and filters.")
+        return
+
+    # ---------- Step 4: sampling configuration ----------
+    st.header("3. Sampling")
+    col_seed, col_gen, col_reject = st.columns([2, 2, 3])
+    with col_seed:
+        seed = st.number_input("Random seed", value=int(state["seed"]), min_value=0,
+                               step=1, key="rdqa_seed")
+        state["seed"] = int(seed)
+    with col_gen:
+        generate_clicked = st.button("Generate stratified sample", type="primary",
+                                     key="rdqa_generate", use_container_width=True)
+    with col_reject:
+        manual_clicked = st.button("Reject generated sample and manually select records",
+                                   key="rdqa_manual_btn", use_container_width=True,
+                                   disabled=state["sample_df"] is None and not state["manual_ids"])
+
+    if generate_clicked:
+        audit.log("sampling_initiated", population=population, seed=state["seed"],
+                  method="auto", file=source_name)
+        with st.spinner("Generating stratified sample by peer educator..."):
+            sample_df, version, report = generate_sample(
+                analyzed, population, seed=state["seed"], source_file_name=source_name,
+            )
+            # Re-derive eligible under same rules for consistency
+            eligible2, applied2 = apply_population_and_filters(work, population)
+            state["sample_df"] = sample_df
+            state["eligible"] = eligible2
+            state["applied"] = applied2
+            state["version_draft"] = version
+            state["mode"] = "auto"
+            state["manual_ids"] = set()
+            state["last_report"] = report
+        audit.log("sample_generated", population=population, version=version.version_id or "DRAFT",
+                  eligible=version.eligible_count, required=version.required_n,
+                  actual=version.actual_n, seed=seed, file=source_name)
+        st.rerun()
+
+    if manual_clicked:
+        if state["sample_df"] is not None:
+            audit.log("sample_rejected", population=population,
+                      version=(state["version_draft"].version_id or "DRAFT")
+                      if state["version_draft"] else None,
+                      file=source_name)
+        state["mode"] = "manual"
+        state["sample_df"] = None
+        audit.log("manual_sampling_initiated", population=population, file=source_name)
+        st.info("Manual selection mode: pick records below. The generated sample was set aside.")
+
+    # ---------- Step 5: generated sample preview ----------
+    if state["mode"] == "auto" and state["sample_df"] is not None and state["version_draft"] is not None:
+        _render_sample_review(state, eligible, work, audit, source_name, population)
+    elif state["mode"] == "manual":
+        _render_manual_selection(state, eligible, work, audit, source_name, population)
+
+    # ---------- Step 6: locked versions & indicators ----------
+    if state["locked"] is not None:
+        _render_locked_and_indicators(state, analyzed, audit, source_name)
+
+
+def _render_sample_review(state, eligible, work, audit, source_name, population) -> None:
+    version = state["version_draft"]
+    sample_df = state["sample_df"]
+    st.header("4. Generated sample review")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Eligible", f"{version.eligible_count:,}")
+    m2.metric("Required", f"{version.required_n:,}")
+    m3.metric("Selected", f"{version.actual_n:,}")
+    m4.metric("Educators", f"{sample_df[EDUCATOR_COL].nunique():,}")
+
+    if version.notes:
+        for n in version.notes:
+            st.warning(n)
+    if version.exclusions:
+        st.caption("Exclusions: " + ", ".join(f"{k}={v}" for k, v in version.exclusions.items()))
+
+    # Allocation table — eligible counts resolved per sampling domain.
+    domains = state.get("domains") or []
+    alloc_rows = []
+    for group, allocs in version.allocation.items():
+        dom_mask = None
+        for d in domains:
+            if d["group"] == group:
+                dom_mask = d["mask"]
+                break
+        dom_eligible = (
+            eligible[dom_mask][EDUCATOR_COL].value_counts()
+            if dom_mask is not None else pd.Series(dtype=int)
+        )
+        for educator, n in allocs.items():
+            alloc_rows.append({"Group": group, "Peer Educator": educator,
+                               "Eligible": int(dom_eligible.get(educator, 0)),
+                               "Allocated": n})
+    if alloc_rows:
+        with st.expander("Educator-level allocation"):
+            st.dataframe(pd.DataFrame(alloc_rows), use_container_width=True, hide_index=True)
+
+    # Actual records preview (first 18 demographic cols + educator + record id)
+    st.subheader("Selected records")
+    demo = state["demo_cols"] or []
+    view_cols = [c for c in demo if c in sample_df.columns]
+    if RECORD_ID_COL in sample_df.columns:
+        view_cols = [RECORD_ID_COL] + view_cols
+    view_cols += [c for c in [EDUCATOR_COL] if c not in view_cols]
+    view = sample_df[view_cols].head(500)
+    st.dataframe(view, use_container_width=True, hide_index=True)
+    st.caption(f"Showing up to 500 of {len(sample_df):,} selected records.")
+
+    if st.button("Confirm and lock sample", type="primary", key="rdqa_confirm"):
+        if state["locked"] is not None:
+            audit.log("sample_superseded", population=population,
+                      superseded=state["locked"].version_id, file=source_name)
+        locked = confirm_version(version, state["versions"])
+        state["versions"].append(locked)
+        state["locked"] = locked
+        state["version_draft"] = None
+        audit.log("sample_confirmed", version=locked.version_id, population=population,
+                  actual=locked.actual_n, method=locked.method, file=source_name)
+        st.success(f"Sample {locked.version_id} locked ({locked.actual_n:,} records).")
+        st.rerun()
+
+
+def _render_manual_selection(state, eligible, work, audit, source_name, population) -> None:
+    st.header("4. Manual sample selection")
+    manual_ids: set[str] = state["manual_ids"]
+
+    # Sizing reference
+    domains = sampling_domains(population, eligible, resolve_columns(work, ["region"])["region"])
+    total_required = 0
+    for d in domains:
+        dom = eligible[d["mask"]]
+        total_required += compute_sample_size(population, len(dom), region_group=d["region_group"]).required_n
+    st.info(
+        f"Required sample size for {population}: **{total_required:,}** "
+        f"(eligible {len(eligible):,}). Current manual selection: **{len(manual_ids):,}**."
+    )
+
+    # Filters on demographic columns — widget session state persists selections.
+    demo = state["demo_cols"] or demographic_columns(eligible)
+    active_masks = []
+    for col in demo:
+        if col not in eligible.columns:
+            continue
+        series = eligible[col]
+        nunique = series.nunique(dropna=True)
+        key = f"rdqa_f_{col}"
+        if nunique <= 60:
+            vals = sorted(series.dropna().astype(str).unique().tolist())
+            chosen = st.multiselect(f"{col}", options=vals, key=key)
+            if chosen:
+                active_masks.append(series.astype("string").str.strip().isin(set(chosen)).fillna(False))
+        else:
+            txt = st.text_input(f"{col} (contains)", key=key)
+            if txt:
+                active_masks.append(series.astype("string").str.contains(txt, case=False, na=False))
+
+    filtered = eligible
+    for m in active_masks:
+        filtered = filtered[m]
+
+    # Search
+    search = st.text_input("Search selected columns", key="rdqa_manual_search")
+    if search:
+        mask = pd.Series(False, index=filtered.index)
+        for col in demo:
+            if col in filtered.columns:
+                mask |= filtered[col].astype("string").str.contains(search, case=False, na=False)
+        filtered = filtered[mask]
+
+    # Pagination
+    total_pages = max(1, (len(filtered) + MANUAL_PAGE_SIZE - 1) // MANUAL_PAGE_SIZE)
+    page = st.number_input("Page", min_value=1, max_value=total_pages,
+                           value=min(state["manual_page"] + 1, total_pages), key="rdqa_manual_page") - 1
+    state["manual_page"] = page
+    page_df = filtered.iloc[page * MANUAL_PAGE_SIZE:(page + 1) * MANUAL_PAGE_SIZE]
+
+    view_cols = [c for c in demo if c in page_df.columns]
+    if RECORD_ID_COL in page_df.columns:
+        view_cols = [RECORD_ID_COL] + view_cols
+    view_cols += [c for c in [EDUCATOR_COL] if c not in view_cols]
+
+    display = page_df[view_cols].copy()
+    display["_sel"] = display[RECORD_ID_COL].isin(manual_ids) if RECORD_ID_COL in display.columns else False
+    edited = st.data_editor(
+        display,
+        column_config={"_sel": st.column_config.CheckboxColumn("Select", default=False)},
+        disabled=[c for c in display.columns if c != "_sel"],
+        hide_index=True,
+        use_container_width=True,
+        key=f"rdqa_manual_editor_{page}",
+    )
+    if RECORD_ID_COL in edited.columns:
+        new_sel = set(edited.loc[edited["_sel"] == True, RECORD_ID_COL])  # noqa: E712
+        # Sync: keep selections off-page, update on-page.
+        off_page = manual_ids - set(display[RECORD_ID_COL])
+        manual_ids.clear()
+        manual_ids.update(off_page | new_sel)
+        state["manual_ids"] = manual_ids
+        # Audit selection-size changes (record-level select/deselect events are
+        # logged in aggregate to avoid PII in the audit trail).
+        prev_count = state.get("_manual_last_count")
+        if prev_count is not None and prev_count != len(manual_ids):
+            audit.log("manual_selection_changed", population=population,
+                      selected=len(manual_ids), delta=len(manual_ids) - prev_count,
+                      file=source_name)
+        state["_manual_last_count"] = len(manual_ids)
+
+    # Per-educator selection counts
+    sel_df = eligible[eligible[RECORD_ID_COL].isin(manual_ids)]
+    if not sel_df.empty:
+        counts = sel_df[EDUCATOR_COL].value_counts().rename("Selected").reset_index()
+        counts.columns = ["Peer Educator", "Selected"]
+        with st.expander("Selected count per peer educator"):
+            st.dataframe(counts, use_container_width=True, hide_index=True)
+
+    deviation = ""
+    if manual_ids and len(manual_ids) != total_required:
+        deviation = f"Manual selection ({len(manual_ids):,}) deviates from required {total_required:,}."
+        st.warning(deviation + " You may still confirm; the deviation is recorded in the audit trail.")
+
+    if st.button("Confirm and lock manual sample", type="primary", key="rdqa_manual_confirm",
+                 disabled=not manual_ids):
+        # Build sizing results for reference
+        sizing_results = []
+        for d in domains:
+            dom = eligible[d["mask"]]
+            sz = compute_sample_size(population, len(dom), region_group=d["region_group"])
+            sizing_results.append({"group": d["group"], "region_group": d["region_group"],
+                                   "eligible": sz.eligible_count, "required_n": sz.required_n,
+                                   "rule_kind": sz.rule_kind, "rule_text": sz.rule_text})
+        sample_df, version = build_manual_version(
+            sorted(manual_ids), eligible, population, seed=state["seed"],
+            sizing_results=sizing_results, prep_report=state["prep_report"],
+            applied=state["applied"], source_file_name=source_name,
+            notes=[deviation] if deviation else [],
+        )
+        if state["locked"] is not None:
+            audit.log("sample_superseded", population=population,
+                      superseded=state["locked"].version_id, file=source_name)
+        locked = confirm_version(version, state["versions"])
+        state["versions"].append(locked)
+        state["locked"] = locked
+        state["sample_df"] = sample_df
+        state["mode"] = "auto"
+        audit.log("manual_sample_confirmed", version=locked.version_id, population=population,
+                  actual=locked.actual_n, required=locked.required_n, file=source_name)
+        st.success(f"Manual sample {locked.version_id} locked ({locked.actual_n:,} records).")
+        st.rerun()
+
+
+def _build_educator_detail(state, locked) -> list[dict[str, Any]]:
+    """Per-(group, educator) eligible/selected counts for the export summary."""
+    if state.get("population") != locked.population or not locked.allocation:
+        return []
+    eligible = state.get("eligible")
+    if eligible is None or eligible.empty:
+        return []
+    domains = state.get("domains") or []
+    selected_counts = (
+        state["sample_df"][EDUCATOR_COL].value_counts().to_dict()
+        if state.get("sample_df") is not None and EDUCATOR_COL in state["sample_df"].columns
+        else {}
+    )
+    # Manual-locked samples keep membership only in selected_ids.
+    if not selected_counts and locked.selected_ids:
+        sel = eligible[eligible[RECORD_ID_COL].isin(locked.selected_ids)]
+        selected_counts = sel[EDUCATOR_COL].value_counts().to_dict()
+    detail: list[dict[str, Any]] = []
+    for group, allocs in locked.allocation.items():
+        mask = None
+        for d in domains:
+            if d["group"] == group:
+                mask = d["mask"]
+                break
+        dom = eligible[mask] if mask is not None else eligible.iloc[0:0]
+        edu_counts = dom[EDUCATOR_COL].value_counts().to_dict() if not dom.empty else {}
+        for educator in allocs:
+            detail.append({
+                "group": group,
+                "educator": educator,
+                "eligible": int(edu_counts.get(educator, 0)),
+                "selected": int(selected_counts.get(educator, 0)),
+            })
+    return detail
+
+
+def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
+    locked = state["locked"]
+    st.header("5. Locked sample & quarterly indicators")
+    st.success(
+        f"**{locked.version_id}** locked — {locked.actual_n:,} records "
+        f"({locked.method} method, seed {locked.seed}, confirmed {locked.confirmed_at})."
+    )
+
+    # Indicator selection — never affects the sample.
+    indicators = available_indicators(locked.population)
+    if "NSP" not in indicators and locked.population != "PWID":
+        pass
+    sel_ind = st.multiselect("Indicators", options=indicators, default=indicators,
+                             key="rdqa_indicators")
+    available_quarters = sorted({
+        p for spec in INDICATOR_REGISTRY.values() for p in spec["flag_cols"]
+    })
+    sel_q = st.multiselect("Quarters", options=available_quarters,
+                           default=available_quarters, key="rdqa_quarters")
+
+    if st.button("Calculate indicator results", type="primary", key="rdqa_calc"):
+        audit.log("indicator_calculation_initiated", version=locked.version_id,
+                  indicators=sel_ind, quarters=sel_q, file=source_name)
+        resolved = resolve_columns(state["work"], ["record_id", "region"])
+        try:
+            rows, warnings = compute_indicator_results(
+                analyzed_df=state["work"],
+                population_frame=state["eligible"],
+                sample_ids=set(locked.selected_ids),
+                population=locked.population,
+                uic_col=resolved["record_id"],
+                region_col=resolved["region"],
+                indicators=sel_ind,
+                periods=tuple(sel_q) if sel_q else ("Q1", "Q2"),
+            )
+        except Exception as exc:
+            audit.log("indicator_calculation_failed", version=locked.version_id,
+                      error=type(exc).__name__, file=source_name)
+            st.error(f"Indicator calculation failed: {exc}")
+            raise
+        state["indicator_rows"] = rows
+        state["indicator_warnings"] = warnings
+        audit.log("indicator_calculation_completed", version=locked.version_id,
+                  rows=len(rows), warnings=len(warnings), file=source_name)
+
+    for w in state["indicator_warnings"]:
+        st.warning(w)
+
+    if state["indicator_rows"]:
+        df = results_to_frame(state["indicator_rows"])
+        st.dataframe(df, use_container_width=True, hide_index=True)
+        grand = df[df["Peer Educator"] == "(all)"]
+        if not grand.empty:
+            st.caption("Rows marked Peer Educator = GRAND TOTAL are population-level "
+                       "counts recomputed at full-frame grain (not sums of educator rows).")
+
+    # ---------- Export ----------
+    st.header("6. Export")
+    if state["locked"] is not None:
+        out_dir = Path("runtime/temporary")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / f"rdqa_{locked.version_id}_{locked.population}.xlsx"
+        export_sig = (
+            locked.version_id, len(state["indicator_rows"]),
+            ",".join(sorted(sel_ind)), ",".join(sorted(sel_q)),
+        )
+        needs_build = state.get("rdqa_export_sig") != export_sig
+        if st.button("Generate RDQA Excel export", key="rdqa_export") or needs_build:
+            display_cols = state["demo_cols"] or None
+            meta = {
+                "Sample Version": locked.version_id,
+                "Generated At": locked.created_at,
+                "Confirmed At": locked.confirmed_at or "",
+                "Algorithm": locked.algorithm_version,
+                "Seed": locked.seed,
+                "Method": locked.method,
+                "Population": locked.population,
+                "Source Dataset": source_name,
+                "Analyzed Records": len(state["work"]),
+                "Eligible Records": locked.eligible_count,
+                "Selected Records": locked.actual_n,
+                "Exclusions": json.dumps(locked.exclusions, default=str),
+                "Indicators": ", ".join(sel_ind),
+                "Quarters": ", ".join(sel_q),
+                "Period Config": "config/reporting/periods.yaml (Q1=Jul-Sep, Q2=Oct-Dec)",
+                "Calculation": "analytics.engine.run_analytics flag columns; unique-UIC grain",
+            }
+            sample_for_export = (
+                state["sample_df"]
+                if state["sample_df"] is not None
+                else state["eligible"][state["eligible"][RECORD_ID_COL].isin(locked.selected_ids)]
+            )
+            educator_detail = _build_educator_detail(state, locked)
+            try:
+                write_rdqa_workbook(
+                    out_path,
+                    sample_for_export,
+                    locked,
+                    state["indicator_rows"],
+                    state.get("last_report", {}),
+                    meta,
+                    display_columns=display_cols,
+                    educator_detail=educator_detail,
+                )
+            except Exception as exc:
+                audit.log("export_failed", version=locked.version_id,
+                          error=type(exc).__name__, file=source_name)
+                st.error(f"RDQA export failed: {exc}")
+                raise
+            audit.log("export_generated", version=locked.version_id, file=source_name)
+            state["rdqa_export_path"] = str(out_path)
+            state["rdqa_export_sig"] = export_sig
+        export_path = state.get("rdqa_export_path")
+        if export_path and Path(export_path).is_file():
+            render_deferred_download_button(
+                label="Download RDQA workbook",
+                file_path=export_path,
+                file_name=Path(export_path).name,
+                key="rdqa_download",
+            )
+
+
+# ---------------------------------------------------------------------------
+# Page entrypoint
+# ---------------------------------------------------------------------------
+from ui.theme import inject_theme  # noqa: E402
+
+inject_theme()
+if render_access_guard(PAGE_NAME):
+    render_rdqa_page()
