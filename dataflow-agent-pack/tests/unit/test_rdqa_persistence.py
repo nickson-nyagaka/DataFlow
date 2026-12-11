@@ -10,11 +10,15 @@ import pytest
 
 import rdqa.persistence as persistence
 from rdqa.persistence import (
+    clear_manual_draft,
     dataset_key,
+    load_manual_draft,
     load_snapshot,
     sample_hash,
+    save_manual_draft,
     save_snapshot,
     session_dir,
+    validate_draft_ids,
     verify_sample_integrity,
 )
 from rdqa.sampling import (
@@ -167,3 +171,60 @@ class TestPersistence:
         save_snapshot("hashI", [locked], {}, {}, {locked.version_id: [row]})
         loaded = load_snapshot("hashI")
         assert loaded["indicators"][locked.version_id][0].indicator == "HTS"
+
+
+# ------------------------------------------------------- manual draft state
+
+class TestManualDraft:
+    def test_draft_roundtrip(self, store):
+        save_manual_draft(
+            "hashD", population="FSW", manual_ids=["B", "A", "A"],
+            seed=7, session_id="s1",
+        )
+        draft = load_manual_draft("hashD")
+        assert draft["kind"] == "rdqa_manual_draft"
+        assert draft["status"] == "draft"
+        assert draft["population"] == "FSW"
+        assert draft["manual_ids"] == ["A", "B"]  # deduped + sorted
+        assert draft["seed"] == 7
+        assert draft["created_at"] and draft["updated_at"]
+
+    def test_draft_created_at_preserved_on_update(self, store):
+        save_manual_draft("hashD2", population="FSW", manual_ids=["A"])
+        first = load_manual_draft("hashD2")["created_at"]
+        save_manual_draft("hashD2", population="FSW", manual_ids=["A", "B"])
+        second = load_manual_draft("hashD2")
+        assert second["created_at"] == first
+        assert second["manual_ids"] == ["A", "B"]
+
+    def test_draft_isolated_per_dataset(self, store):
+        save_manual_draft("hashD3", population="FSW", manual_ids=["X"])
+        assert load_manual_draft("hashD3")["manual_ids"] == ["X"]
+        assert load_manual_draft("hashD4") is None
+
+    def test_draft_clear(self, store):
+        save_manual_draft("hashD5", population="FSW", manual_ids=["A"])
+        clear_manual_draft("hashD5")
+        assert load_manual_draft("hashD5") is None
+
+    def test_draft_corrupt(self, store):
+        d = session_dir("hashD6")
+        d.mkdir(parents=True)
+        (d / "manual_draft.json").write_text("{broken")
+        assert load_manual_draft("hashD6")["corrupt"] is True
+        (d / "manual_draft.json").write_text('{"kind":"other"}')
+        assert load_manual_draft("hashD6")["corrupt"] is True
+
+    def test_validate_draft_ids(self):
+        draft = {"manual_ids": ["A", "B", "C", "STALE"]}
+        kept, dropped = validate_draft_ids(draft, {"A", "B", "C"})
+        assert kept == ["A", "B", "C"]
+        assert dropped == 1
+        kept, dropped = validate_draft_ids(draft, set())
+        assert kept == [] and dropped == 4
+
+    def test_draft_does_not_create_confirmed_version(self, store):
+        # A draft must never appear as a SampleVersion.
+        save_manual_draft("hashD7", population="FSW", manual_ids=["A"])
+        snap = load_snapshot("hashD7")
+        assert snap is None  # no versions.json written by draft alone

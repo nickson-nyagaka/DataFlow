@@ -188,6 +188,87 @@ def load_snapshot(file_hash: str) -> dict[str, Any] | None:
     }
 
 
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+# ------------------------------------------------------- manual draft state
+#
+# A "draft" is unconfirmed working state (manual selection in progress). It is
+# deliberately separate from confirmed SampleVersions: a draft can never be
+# presented as a confirmed sample, is keyed to the same dataset content hash,
+# and is cleared when any sample is confirmed or a new generation starts.
+
+DRAFT_FILE = "manual_draft.json"
+
+
+def save_manual_draft(
+    file_hash: str,
+    *,
+    population: str,
+    manual_ids: list[str] | set[str],
+    filters: dict[str, Any] | None = None,
+    seed: int | None = None,
+    session_id: str = "",
+) -> Path:
+    """Persist the in-progress manual selection for one dataset."""
+    out_dir = session_dir(file_hash)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / DRAFT_FILE
+    now = _now_iso()
+    created_at = now
+    existing = load_manual_draft(file_hash)
+    if existing and not existing.get("corrupt"):
+        created_at = existing.get("created_at") or now
+    payload = {
+        "kind": "rdqa_manual_draft",
+        "status": "draft",
+        "population": population,
+        "manual_ids": sorted(set(manual_ids)),
+        "filters": filters or {},
+        "seed": seed,
+        "session_id": session_id,
+        "created_at": created_at,
+        "updated_at": now,
+    }
+    _write_json_atomic(path, payload)
+    return path
+
+
+def load_manual_draft(file_hash: str) -> dict[str, Any] | None:
+    """Load the persisted manual draft. None if absent; ``corrupt`` flag if bad."""
+    path = session_dir(file_hash) / DRAFT_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {"corrupt": True, "path": str(path)}
+    if not isinstance(data, dict) or data.get("kind") != "rdqa_manual_draft":
+        return {"corrupt": True, "path": str(path)}
+    data.setdefault("manual_ids", [])
+    return data
+
+
+def clear_manual_draft(file_hash: str) -> None:
+    path = session_dir(file_hash) / DRAFT_FILE
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def validate_draft_ids(
+    draft: dict[str, Any], valid_ids: set[str]
+) -> tuple[list[str], int]:
+    """Split draft manual_ids into (valid, dropped_count) against a frame."""
+    ids = [str(i) for i in draft.get("manual_ids") or []]
+    kept = [i for i in ids if i in valid_ids]
+    return kept, len(ids) - len(kept)
+
+
 def clear_dataset_snapshot(file_hash: str) -> None:
     """Remove all persisted RDQA data for a dataset (New Session cleanup)."""
     import shutil

@@ -11,6 +11,7 @@ and presentation only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 from datetime import UTC, datetime
@@ -30,8 +31,12 @@ from rdqa.indicators import (
     results_to_frame,
 )
 from rdqa.persistence import (
+    clear_manual_draft,
+    load_manual_draft,
     load_snapshot,
+    save_manual_draft,
     save_snapshot,
+    validate_draft_ids,
     verify_sample_integrity,
 )
 from rdqa.sampling import (
@@ -91,7 +96,8 @@ def _reset_for_context(state: dict[str, Any], key: str) -> None:
             "mode": "auto", "manual_ids": set(), "manual_page": 0,
             "indicator_rows": [], "indicator_warnings": [], "calc_meta": None,
             "version_frames": {}, "_reset_notice": None,
-            "_recovery_attempted": False,
+            "_recovery_attempted": False, "_draft_attempted": False,
+            "_pending_draft": None, "_draft_sig": None, "_draft_restored": None,
             "demo_cols": [], "context_key": key,
         })
 
@@ -205,6 +211,19 @@ def render_rdqa_page() -> None:
         elif snap and snap.get("corrupt"):
             st.warning("A persisted RDQA snapshot for this dataset is corrupt and was ignored.")
 
+    # ---------- Manual draft recovery ----------
+    # Unconfirmed manual-selection drafts persist separately from confirmed
+    # versions. Stashed here; applied only when its population is selected and
+    # validated against the eligible frame. Never auto-confirmed.
+    if file_hash and not state.get("_draft_attempted"):
+        state["_draft_attempted"] = True
+        draft = load_manual_draft(file_hash)
+        if draft and not draft.get("corrupt"):
+            state["_pending_draft"] = draft
+        elif draft and draft.get("corrupt"):
+            audit.log("manual_draft_corrupt", outcome="failure", file=source_name)
+            st.warning("A persisted manual-selection draft is corrupt and was ignored.")
+
     if state.get("_reset_notice"):
         st.warning(state.pop("_reset_notice"))
 
@@ -307,6 +326,40 @@ def render_rdqa_page() -> None:
         audit.log("eligible_frame_built", population=population,
                   eligible=len(eligible), file=source_name)
 
+        # Apply a persisted manual draft when its population matches. IDs are
+        # validated against the rebuilt eligible frame; invalid IDs are dropped
+        # (never silently kept). The draft stays unconfirmed working state.
+        pending = state.get("_pending_draft")
+        if pending and not pending.get("corrupt"):
+            draft_pop = str(pending.get("population") or "").strip().upper()
+            if draft_pop == population:
+                valid_ids = set(eligible[RECORD_ID_COL].astype(str).tolist())
+                kept, dropped = validate_draft_ids(pending, valid_ids)
+                if dropped:
+                    st.warning(
+                        f"{dropped} record ID(s) from the saved manual draft are "
+                        "no longer in the eligible frame and were dropped."
+                    )
+                    audit.log("manual_draft_ids_dropped", outcome="warning",
+                              population=population, dropped=dropped, file=source_name)
+                if kept:
+                    state["manual_ids"] = set(kept)
+                    state["mode"] = "manual"
+                    state["_draft_restored"] = {
+                        "count": len(kept),
+                        "updated_at": pending.get("updated_at"),
+                    }
+                    audit.log("manual_draft_restored", outcome="success",
+                              population=population, selected=len(kept),
+                              file=source_name)
+                    st.info(
+                        f"**Unconfirmed manual draft restored** — "
+                        f"{len(kept):,} selected record(s) from "
+                        f"{pending.get('updated_at') or 'a previous session'}. "
+                        "This is working state only; confirm the sample to lock it."
+                    )
+                state["_pending_draft"] = None
+
     eligible: pd.DataFrame = state["eligible"]
     applied: dict[str, Any] = state["applied"]
     st.dataframe(state["sizing_preview"], use_container_width=True, hide_index=True)
@@ -347,6 +400,7 @@ def render_rdqa_page() -> None:
             state["mode"] = "auto"
             state["manual_ids"] = set()
             state["last_report"] = report
+            _clear_manual_draft(state, audit, source_name, population)
         audit.log("sample_generated", outcome="success", population=population, version=version.version_id or "DRAFT",
                   eligible=version.eligible_count, required=version.required_n,
                   actual=version.actual_n, seed=seed, file=source_name)
@@ -373,6 +427,49 @@ def render_rdqa_page() -> None:
     # ---------- Step 6: locked versions & indicators ----------
     if state["locked"] is not None:
         _render_locked_and_indicators(state, analyzed, audit, source_name)
+
+
+def _persist_manual_draft(state, audit, source_name: str, population: str) -> None:
+    """Persist the in-progress manual selection as an unconfirmed draft.
+
+    Writes only when the selection signature changes; clears the draft file
+    when the selection becomes empty.
+    """
+    ids = state.get("manual_ids") or set()
+    sig = (
+        hashlib.sha1(",".join(sorted(ids)).encode("utf-8")).hexdigest()
+        if ids else "empty"
+    )
+    if sig == state.get("_draft_sig"):
+        return
+    state["_draft_sig"] = sig
+    file_hash = state.get("_file_hash") or ""
+    if not file_hash:
+        return
+    if not ids:
+        clear_manual_draft(file_hash)
+        audit.log("manual_draft_cleared", population=population, file=source_name)
+        return
+    try:
+        save_manual_draft(
+            file_hash, population=population, manual_ids=sorted(ids),
+            seed=state.get("seed"),
+            session_id=st.session_state.get("session_id", ""),
+        )
+        audit.log("manual_draft_saved", population=population,
+                  selected=len(ids), file=source_name)
+    except Exception as exc:
+        audit.log("manual_draft_failed", outcome="failure",
+                  error=type(exc).__name__, file=source_name)
+        st.warning(f"Manual selection draft could not be persisted: {exc}")
+
+
+def _clear_manual_draft(state, audit, source_name: str, population: str) -> None:
+    file_hash = state.get("_file_hash") or ""
+    if file_hash:
+        clear_manual_draft(file_hash)
+    state["_draft_sig"] = None
+    audit.log("manual_draft_cleared", population=population, file=source_name)
 
 
 def _persist_snapshot(state, audit, source_name: str) -> None:
@@ -468,6 +565,7 @@ def _render_sample_review(state, eligible, work, audit, source_name, population)
         audit.log("sample_confirmed", outcome="success", version=locked.version_id, population=population,
                   actual=locked.actual_n, method=locked.method, file=source_name)
         _persist_snapshot(state, audit, source_name)
+        _clear_manual_draft(state, audit, source_name, population)
         st.success(f"Sample {locked.version_id} locked ({locked.actual_n:,} records).")
         st.rerun()
 
@@ -567,6 +665,7 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
                       selected=len(manual_ids), delta=len(manual_ids) - prev_count,
                       file=source_name)
         state["_manual_last_count"] = len(manual_ids)
+        _persist_manual_draft(state, audit, source_name, population)
 
     # Per-educator selection counts
     sel_df = eligible[eligible[RECORD_ID_COL].isin(manual_ids)]
@@ -615,6 +714,7 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
         audit.log("manual_sample_confirmed", outcome="success", version=locked.version_id, population=population,
                   actual=locked.actual_n, required=locked.required_n, file=source_name)
         _persist_snapshot(state, audit, source_name)
+        _clear_manual_draft(state, audit, source_name, population)
         st.success(f"Manual sample {locked.version_id} locked ({locked.actual_n:,} records).")
         st.rerun()
 
