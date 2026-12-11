@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -33,6 +34,19 @@ from core.validation import RULE_DEFINITIONS, DQAResults, run_dqa
 from reporting.package_builder import build_export_summary, build_reporting_package
 
 RUN_METADATA_PATH = Path("runtime/run_metadata.json")
+
+
+def safe_upload_name(file_name: str) -> str:
+    """Reduce an uploaded filename to a safe single path component.
+
+    Uploaded filenames are user-controlled and may contain path separators or
+    traversal sequences; only the basename is kept and unsafe characters are
+    replaced so the name cannot escape the temp directory.
+    """
+    safe = Path(str(file_name).replace("\\", "/")).name
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", safe).replace("..", ".")
+    safe = safe.strip("._")[:120]
+    return safe or "upload"
 _PIPELINE_CACHE: dict[tuple[str, str, str, str], PipelineResult] = {}
 
 
@@ -186,12 +200,14 @@ def run_full_pipeline(
             write_run_metadata(cached)
             return cached
 
-    # Save bytes to temporary file if bytes provided
+    # Save bytes to temporary file if bytes provided.
+    # The uploaded filename is attacker-controlled: strip any directory
+    # components and unsafe characters so it cannot escape temp_dir.
     temp_file: Path | None = None
     if isinstance(file_source, bytes):
         temp_dir = Path("runtime/temporary")
         temp_dir.mkdir(parents=True, exist_ok=True)
-        temp_file = temp_dir / f"upload_{file_hash[:10]}_{file_name}"
+        temp_file = temp_dir / f"upload_{file_hash[:10]}_{safe_upload_name(file_name)}"
         temp_file.write_bytes(file_source)
         work_path = temp_file
     else:

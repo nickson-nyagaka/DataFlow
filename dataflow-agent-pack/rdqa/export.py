@@ -24,6 +24,18 @@ HEADER_FONT = Font(bold=True, color="FFFFFF", size=10)
 TITLE_FONT = Font(bold=True, size=13)
 GRAND_FILL = PatternFill(start_color="D9E2F3", end_color="D9E2F3", fill_type="solid")
 
+# Spreadsheet formula-injection prefixes (OWASP). openpyxl writes a string
+# starting with "=" as a live formula; "+", "-", "@", tab and CR are also
+# interpreted as formulas by some spreadsheet applications.
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_cell(v: Any) -> Any:
+    """Neutralize formula injection in text cells; leave non-strings untouched."""
+    if isinstance(v, str) and v and v[0] in _FORMULA_PREFIXES:
+        return "'" + v
+    return v
+
 
 def _style_header(ws, row: int = 1, max_col: int | None = None) -> None:
     max_col = max_col or ws.max_column
@@ -53,7 +65,7 @@ def _write_frame(ws, df: pd.DataFrame, title: str | None = None, start_row: int 
         ws.cell(row=r, column=1, value=title).font = TITLE_FONT
         r += 2
     for j, col in enumerate(df.columns, start=1):
-        ws.cell(row=r, column=j, value=str(col))
+        ws.cell(row=r, column=j, value=_safe_cell(str(col)))
     _style_header(ws, row=r, max_col=len(df.columns))
     r += 1
     for _, row in df.iterrows():
@@ -63,7 +75,7 @@ def _write_frame(ws, df: pd.DataFrame, title: str | None = None, start_row: int 
                 v = None
             elif isinstance(v, (list, dict, tuple, set)):
                 v = json.dumps(v, default=str)
-            ws.cell(row=r, column=j, value=v)
+            ws.cell(row=r, column=j, value=_safe_cell(v))
         r += 1
     if len(df.columns) > 0 and len(df) > 0:
         header_row = r - len(df) - (2 if title else 1)
@@ -125,7 +137,7 @@ def build_rdqa_workbook(
         r += 1
         size_df = pd.DataFrame(version.sizing_results)
         for j, col in enumerate(size_df.columns, start=1):
-            ws2.cell(row=r, column=j, value=str(col))
+            ws2.cell(row=r, column=j, value=_safe_cell(str(col)))
         _style_header(ws2, row=r, max_col=len(size_df.columns))
         r += 1
         for _, row in size_df.iterrows():
@@ -135,7 +147,7 @@ def build_rdqa_workbook(
                     v = json.dumps(v, default=str)
                 elif pd.isna(v):
                     v = ""
-                ws2.cell(row=r, column=j, value=v)
+                ws2.cell(row=r, column=j, value=_safe_cell(v))
             r += 1
     # Allocation table
     if version.allocation:
@@ -165,12 +177,12 @@ def build_rdqa_workbook(
                    "Selected": _col_sum("Selected")}
             alloc_df = pd.concat([alloc_df, pd.DataFrame([tot])], ignore_index=True)
         for j, col in enumerate(alloc_df.columns, start=1):
-            ws2.cell(row=r, column=j, value=str(col))
+            ws2.cell(row=r, column=j, value=_safe_cell(str(col)))
         _style_header(ws2, row=r, max_col=len(alloc_df.columns))
         r += 1
         for _, row in alloc_df.iterrows():
             for j, col in enumerate(alloc_df.columns, start=1):
-                ws2.cell(row=r, column=j, value=row[col])
+                ws2.cell(row=r, column=j, value=_safe_cell(row[col]))
             r += 1
     _autosize(ws2)
 

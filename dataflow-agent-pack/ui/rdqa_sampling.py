@@ -147,7 +147,9 @@ def render_rdqa_page() -> None:
         st.error("The processed register is empty; nothing to sample.")
         return
 
-    audit = RdqaAuditLogger(AUDIT_LOG)
+    audit = RdqaAuditLogger(
+        AUDIT_LOG, session_id=st.session_state.get("session_id", "")
+    )
     source_name = getattr(result, "input_file_name", "") or ""
     file_hash = getattr(result, "input_file_hash", "") or ""
     state["_file_hash"] = file_hash
@@ -166,7 +168,7 @@ def render_rdqa_page() -> None:
             bad_versions = [v for v in snap["versions"]
                             if v not in ok_versions]
             if bad_versions:
-                audit.log("integrity_verification_failed", file=source_name,
+                audit.log("integrity_verification_failed", outcome="failure", file=source_name,
                           versions=[v.version_id for v in bad_versions])
                 st.error(
                     "A persisted RDQA sample failed integrity verification and "
@@ -192,7 +194,7 @@ def render_rdqa_page() -> None:
                 ind = snap["indicators"].get(latest.version_id)
                 if ind:
                     state["indicator_rows"] = ind
-                audit.log("sample_recovered", version=latest.version_id,
+                audit.log("sample_recovered", outcome="success", version=latest.version_id,
                           population=latest.population, file=source_name,
                           versions=len(ok_versions))
                 st.info(
@@ -287,7 +289,7 @@ def render_rdqa_page() -> None:
                         "membership is preserved, but verify the dataset before "
                         "relying on it."
                     )
-                    audit.log("frame_hash_mismatch", version=locked_now.version_id,
+                    audit.log("frame_hash_mismatch", outcome="warning", version=locked_now.version_id,
                               file=source_name)
             # Sizing preview per domain
             domains = sampling_domains(population, eligible, resolved["region"])
@@ -344,14 +346,14 @@ def render_rdqa_page() -> None:
             state["mode"] = "auto"
             state["manual_ids"] = set()
             state["last_report"] = report
-        audit.log("sample_generated", population=population, version=version.version_id or "DRAFT",
+        audit.log("sample_generated", outcome="success", population=population, version=version.version_id or "DRAFT",
                   eligible=version.eligible_count, required=version.required_n,
                   actual=version.actual_n, seed=seed, file=source_name)
         st.rerun()
 
     if manual_clicked:
         if state["sample_df"] is not None:
-            audit.log("sample_rejected", population=population,
+            audit.log("sample_rejected", outcome="info", population=population,
                       version=(state["version_draft"].version_id or "DRAFT")
                       if state["version_draft"] else None,
                       file=source_name)
@@ -400,7 +402,7 @@ def _persist_snapshot(state, audit, source_name: str) -> None:
                   version=locked.version_id if locked else None,
                   versions=len(state["versions"]), file=source_name)
     except Exception as exc:
-        audit.log("snapshot_failed", error=type(exc).__name__, file=source_name)
+        audit.log("snapshot_failed", outcome="failure", error=type(exc).__name__, file=source_name)
         st.warning(f"Sample snapshot could not be persisted: {exc}")
 
 
@@ -462,7 +464,7 @@ def _render_sample_review(state, eligible, work, audit, source_name, population)
         state["locked"] = locked
         state["version_draft"] = None
         state["version_frames"][locked.version_id] = sample_df
-        audit.log("sample_confirmed", version=locked.version_id, population=population,
+        audit.log("sample_confirmed", outcome="success", version=locked.version_id, population=population,
                   actual=locked.actual_n, method=locked.method, file=source_name)
         _persist_snapshot(state, audit, source_name)
         st.success(f"Sample {locked.version_id} locked ({locked.actual_n:,} records).")
@@ -609,7 +611,7 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
         state["sample_df"] = sample_df
         state["version_frames"][locked.version_id] = sample_df
         state["mode"] = "auto"
-        audit.log("manual_sample_confirmed", version=locked.version_id, population=population,
+        audit.log("manual_sample_confirmed", outcome="success", version=locked.version_id, population=population,
                   actual=locked.actual_n, required=locked.required_n, file=source_name)
         _persist_snapshot(state, audit, source_name)
         st.success(f"Manual sample {locked.version_id} locked ({locked.actual_n:,} records).")
@@ -674,7 +676,7 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
 
     if st.button("Calculate indicator results", type="primary", key="rdqa_calc"):
         if not verify_sample_integrity(locked):
-            audit.log("integrity_verification_failed", version=locked.version_id,
+            audit.log("integrity_verification_failed", outcome="failure", version=locked.version_id,
                       file=source_name)
             st.error(
                 f"Sample {locked.version_id} failed integrity verification "
@@ -697,7 +699,7 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
                 periods=tuple(sel_q) if sel_q else ("Q1", "Q2"),
             )
         except Exception as exc:
-            audit.log("indicator_calculation_failed", version=locked.version_id,
+            audit.log("indicator_calculation_failed", outcome="failure", version=locked.version_id,
                       error=type(exc).__name__, file=source_name)
             st.error(f"Indicator calculation failed: {exc}")
             raise
@@ -714,7 +716,7 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
             "computed_at": datetime.now(UTC).isoformat(),
             "calculation": "analytics flag columns via rdqa.indicators (unique-UIC grain)",
         }
-        audit.log("indicator_calculation_completed", version=locked.version_id,
+        audit.log("indicator_calculation_completed", outcome="success", version=locked.version_id,
                   rows=len(rows), warnings=len(warnings), file=source_name)
         _persist_snapshot(state, audit, source_name)
 
@@ -743,7 +745,7 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
         if st.button("Generate RDQA Excel export", key="rdqa_export") or needs_build:
             # §5.4 consistency: sample integrity + calc/version agreement.
             if not verify_sample_integrity(locked):
-                audit.log("integrity_verification_failed", version=locked.version_id,
+                audit.log("integrity_verification_failed", outcome="failure", version=locked.version_id,
                           file=source_name, context="export")
                 st.error(
                     f"Sample {locked.version_id} failed integrity verification; "
@@ -752,7 +754,7 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
                 return
             calc_meta = state.get("calc_meta") or {}
             if calc_meta and calc_meta.get("version_id") not in (None, locked.version_id):
-                audit.log("calc_version_mismatch", version=locked.version_id,
+                audit.log("calc_version_mismatch", outcome="warning", version=locked.version_id,
                           calc_version=calc_meta.get("version_id"), file=source_name)
                 st.warning(
                     "Indicator results on screen belong to a different sample "
@@ -799,11 +801,11 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
                     educator_detail=educator_detail,
                 )
             except Exception as exc:
-                audit.log("export_failed", version=locked.version_id,
+                audit.log("export_failed", outcome="failure", version=locked.version_id,
                           error=type(exc).__name__, file=source_name)
                 st.error(f"RDQA export failed: {exc}")
                 raise
-            audit.log("export_generated", version=locked.version_id, file=source_name)
+            audit.log("export_generated", outcome="success", version=locked.version_id, file=source_name)
             state["rdqa_export_path"] = str(out_path)
             state["rdqa_export_sig"] = export_sig
         export_path = state.get("rdqa_export_path")
