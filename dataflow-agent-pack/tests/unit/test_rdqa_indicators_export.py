@@ -117,7 +117,9 @@ class TestIndicators:
     def test_pwid_census_regions_in_scope(self):
         # PWID: non-LER/COR regions are census -> verified == reported for them.
         analyzed = make_analyzed()
-        analyzed["region"] = analyzed["region"].map(lambda r: "LER" if r == "LER" else "North Eastern")
+        analyzed["region"] = analyzed["region"].map(
+            lambda r: "LER" if r == "LER" else "North Eastern"
+        )
         work, _ = prepare_frame(analyzed, "PWID")
         eligible, _ = apply_population_and_filters(work, "PWID")
         # Empty sample -> only census regions verified.

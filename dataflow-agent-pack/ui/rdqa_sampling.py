@@ -188,7 +188,8 @@ def render_rdqa_page() -> None:
         f"**Frame report:** {len(work):,} analyzed records — "
         f"missing UIC: {ex.get('missing_uic', 0):,}, "
         f"unresolved duplicate UIC rows: {ex.get('duplicate_uic_unresolved', 0):,} "
-        f"({prep.get('duplicate_uic_count', 0)} UIC groups, excluded pending authorized resolution), "
+        f"({prep.get('duplicate_uic_count', 0)} UIC groups, excluded "
+        f"pending authorized resolution), "
         f"educators detected: {work[EDUCATOR_COL].nunique():,}"
     )
 
@@ -271,7 +272,8 @@ def render_rdqa_page() -> None:
         st.info("Manual selection mode: pick records below. The generated sample was set aside.")
 
     # ---------- Step 5: generated sample preview ----------
-    if state["mode"] == "auto" and state["sample_df"] is not None and state["version_draft"] is not None:
+    has_draft = state["sample_df"] is not None and state["version_draft"] is not None
+    if state["mode"] == "auto" and has_draft:
         _render_sample_review(state, eligible, work, audit, source_name, population)
     elif state["mode"] == "manual":
         _render_manual_selection(state, eligible, work, audit, source_name, population)
@@ -353,7 +355,9 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
     total_required = 0
     for d in domains:
         dom = eligible[d["mask"]]
-        total_required += compute_sample_size(population, len(dom), region_group=d["region_group"]).required_n
+        sz = compute_sample_size(population, len(dom),
+                                 region_group=d["region_group"])
+        total_required += sz.required_n
     st.info(
         f"Required sample size for {population}: **{total_required:,}** "
         f"(eligible {len(eligible):,}). Current manual selection: **{len(manual_ids):,}**."
@@ -372,7 +376,10 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
             vals = sorted(series.dropna().astype(str).unique().tolist())
             chosen = st.multiselect(f"{col}", options=vals, key=key)
             if chosen:
-                active_masks.append(series.astype("string").str.strip().isin(set(chosen)).fillna(False))
+                wanted = set(chosen)
+                active_masks.append(
+                    series.astype("string").str.strip().isin(wanted).fillna(False)
+                )
         else:
             txt = st.text_input(f"{col} (contains)", key=key)
             if txt:
@@ -393,8 +400,11 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
 
     # Pagination
     total_pages = max(1, (len(filtered) + MANUAL_PAGE_SIZE - 1) // MANUAL_PAGE_SIZE)
-    page = st.number_input("Page", min_value=1, max_value=total_pages,
-                           value=min(state["manual_page"] + 1, total_pages), key="rdqa_manual_page") - 1
+    page = st.number_input(
+        "Page", min_value=1, max_value=total_pages,
+        value=min(state["manual_page"] + 1, total_pages),
+        key="rdqa_manual_page",
+    ) - 1
     state["manual_page"] = page
     page_df = filtered.iloc[page * MANUAL_PAGE_SIZE:(page + 1) * MANUAL_PAGE_SIZE]
 
@@ -404,7 +414,10 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
     view_cols += [c for c in [EDUCATOR_COL] if c not in view_cols]
 
     display = page_df[view_cols].copy()
-    display["_sel"] = display[RECORD_ID_COL].isin(manual_ids) if RECORD_ID_COL in display.columns else False
+    if RECORD_ID_COL in display.columns:
+        display["_sel"] = display[RECORD_ID_COL].isin(manual_ids)
+    else:
+        display["_sel"] = False
     edited = st.data_editor(
         display,
         column_config={"_sel": st.column_config.CheckboxColumn("Select", default=False)},
@@ -439,8 +452,14 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
 
     deviation = ""
     if manual_ids and len(manual_ids) != total_required:
-        deviation = f"Manual selection ({len(manual_ids):,}) deviates from required {total_required:,}."
-        st.warning(deviation + " You may still confirm; the deviation is recorded in the audit trail.")
+        deviation = (
+            f"Manual selection ({len(manual_ids):,}) deviates from "
+            f"required {total_required:,}."
+        )
+        st.warning(
+            deviation + " You may still confirm; the deviation is recorded "
+            "in the audit trail."
+        )
 
     if st.button("Confirm and lock manual sample", type="primary", key="rdqa_manual_confirm",
                  disabled=not manual_ids):

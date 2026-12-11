@@ -89,7 +89,8 @@ def build_rdqa_workbook(
         cols = ["_rdqa_record_id"] + cols
     out1 = sample_df[cols].copy()
     out1 = out1.rename(columns={"_rdqa_record_id": "Record ID"})
-    _write_frame(ws1, out1, title=f"RDQA Sample — {version.version_id or 'DRAFT'} ({version.method})")
+    title = f"RDQA Sample — {version.version_id or 'DRAFT'} ({version.method})"
+    _write_frame(ws1, out1, title=title)
     _autosize(ws1)
 
     # ---- Sheet 2: Sampling Summary ----

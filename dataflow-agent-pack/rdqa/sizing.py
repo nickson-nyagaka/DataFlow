@@ -51,7 +51,10 @@ class SampleSizeResult:
 
     @property
     def is_census(self) -> bool:
-        return self.rule_kind == "census" or self.required_n >= self.eligible_count
+        return (
+            self.rule_kind == "census"
+            or self.required_n >= self.eligible_count
+        )
 
 
 def normalize_region(value: object) -> str:
@@ -72,7 +75,10 @@ def pwid_region_group(region_value: object) -> str:
 
 
 def resolve_rule(population: str, region_group: str | None = None) -> tuple:
-    """Resolve the applicable rule tuple for a population (+PWID region group)."""
+    """Resolve the applicable rule tuple for a population.
+
+    ``region_group`` only matters for PWID (LER/COR vs other regions).
+    """
     pop = population.strip().upper()
     if pop == "PWID" and region_group is not None:
         if region_group in PWID_SAMPLE_REGIONS:
@@ -124,7 +130,8 @@ def compute_sample_size(
     notes: list[str] = []
     if eligible_count < minimum:
         notes.append(
-            f"Eligible population ({eligible_count}) below minimum {minimum}; census applied."
+            f"Eligible population ({eligible_count}) below minimum "
+            f"{minimum}; census applied."
         )
     elif ideal >= minimum:
         notes.append(f"10% of eligible ({ideal}) exceeds minimum {minimum}.")

@@ -118,7 +118,10 @@ def verification_scope_mask(
     declared scope must include them. For sample-scope indicators the
     verification population is the eligible portion of the locked sample.
     """
-    in_sample = df[RECORD_ID_COL].isin(sample_ids) if RECORD_ID_COL in df.columns else pd.Series(False, index=df.index)
+    if RECORD_ID_COL in df.columns:
+        in_sample = df[RECORD_ID_COL].isin(sample_ids)
+    else:
+        in_sample = pd.Series(False, index=df.index)
     census = _census_mask(df, population, region_col)
     return in_sample | census
 
@@ -159,7 +162,10 @@ def compute_indicator_results(
     """
     pop = population.strip().upper()
     warnings: list[str] = []
-    frame_ids = set(population_frame[RECORD_ID_COL].tolist()) if RECORD_ID_COL in population_frame.columns else set()
+    if RECORD_ID_COL in population_frame.columns:
+        frame_ids = set(population_frame[RECORD_ID_COL].tolist())
+    else:
+        frame_ids = set()
     # Restrict analyzed frame to population-eligible records via record IDs.
     if RECORD_ID_COL in analyzed_df.columns:
         sub = analyzed_df[analyzed_df[RECORD_ID_COL].isin(frame_ids)].copy()
@@ -168,9 +174,15 @@ def compute_indicator_results(
         warnings.append("Record IDs unavailable; indicator frame falls back to full dataset.")
 
     # Attach educator + census info from population_frame.
-    edu_map = population_frame.set_index(RECORD_ID_COL)[EDUCATOR_COL] if EDUCATOR_COL in population_frame.columns else pd.Series(dtype=object)
+    if EDUCATOR_COL in population_frame.columns:
+        edu_map = population_frame.set_index(RECORD_ID_COL)[EDUCATOR_COL]
+    else:
+        edu_map = pd.Series(dtype=object)
     if EDUCATOR_COL not in sub.columns:
-        sub[EDUCATOR_COL] = sub[RECORD_ID_COL].map(edu_map).fillna("(unmapped)") if RECORD_ID_COL in sub.columns else "(unmapped)"
+        if RECORD_ID_COL in sub.columns:
+            sub[EDUCATOR_COL] = sub[RECORD_ID_COL].map(edu_map).fillna("(unmapped)")
+        else:
+            sub[EDUCATOR_COL] = "(unmapped)"
 
     in_scope = verification_scope_mask(sub, pop, sample_ids, region_col)
     sub_scope = sub[in_scope]
@@ -215,7 +227,8 @@ def compute_indicator_results(
                 else:
                     mask_e = sub[EDUCATOR_COL] == edu
                     rep = _nunique_uic_flag(sub[mask_e], flag_col, uic_col)
-                    ver = _nunique_uic_flag(sub_scope[sub_scope[EDUCATOR_COL] == edu], flag_col, uic_col)
+                    scoped = sub_scope[sub_scope[EDUCATOR_COL] == edu]
+                    ver = _nunique_uic_flag(scoped, flag_col, uic_col)
                     sc = spec["scope"]
                     note = ""
                 r = (ver / rep) if rep > 0 else None

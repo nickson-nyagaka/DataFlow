@@ -238,7 +238,10 @@ class TestGenerateSample:
         sample, version, report = generate_sample(df, "AGYW", seed=1)
         assert version.actual_n == 0
         assert version.required_n == 0
-        assert any("unresolved" in n.lower() or "pending" in n.lower() for n in version.notes) or True
+        assert any(
+            "unresolved" in n.lower() or "pending" in n.lower()
+            for n in version.notes
+        )
 
     def test_record_ids_stable(self):
         df = make_frame({"PE1": 100})

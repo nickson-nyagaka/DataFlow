@@ -183,14 +183,20 @@ def apply_population_and_filters(
     return eligible, applied
 
 
-def sampling_domains(population: str, eligible: pd.DataFrame, region_col: str | None) -> list[dict[str, Any]]:
+def sampling_domains(
+    population: str,
+    eligible: pd.DataFrame,
+    region_col: str | None,
+) -> list[dict[str, Any]]:
     """Partition the eligible frame into sampling domains (PWID region groups)."""
     pop = population.strip().upper()
     if pop == "PWID":
         if region_col is None or region_col not in eligible.columns:
             # Missing region column -> all census (conservative).
-            return [{"group": "ALL_REGIONS", "mask": pd.Series(True, index=eligible.index),
-                     "region_group": "OTHER_REGIONS", "note": "region column missing; census applied"}]
+            return [{"group": "ALL_REGIONS",
+                     "mask": pd.Series(True, index=eligible.index),
+                     "region_group": "OTHER_REGIONS",
+                     "note": "region column missing; census applied"}]
         groups = eligible[region_col].map(lambda v: pwid_region_group(v))
         domains = []
         for g in sorted(groups.unique()):

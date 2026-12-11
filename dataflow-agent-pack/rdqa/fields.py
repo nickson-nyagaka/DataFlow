@@ -115,7 +115,8 @@ def educator_key_series(df: pd.DataFrame, educator_col: str | None) -> pd.Series
     if educator_col is None or educator_col not in df.columns:
         return pd.Series(MISSING_EDUCATOR_LABEL, index=df.index, dtype="object")
     s = df[educator_col].astype("string").str.strip()
-    s = s.mask(s.isna() | s.str.lower().isin(["", "nan", "none", "unknown"]), MISSING_EDUCATOR_LABEL)
+    blankish = ["", "nan", "none", "unknown"]
+    s = s.mask(s.isna() | s.str.lower().isin(blankish), MISSING_EDUCATOR_LABEL)
     return s.fillna(MISSING_EDUCATOR_LABEL).astype(str)
 
 
