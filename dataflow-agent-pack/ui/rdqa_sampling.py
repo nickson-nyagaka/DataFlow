@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import random
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,11 @@ from rdqa.indicators import (
     available_indicators,
     compute_indicator_results,
     results_to_frame,
+)
+from rdqa.persistence import (
+    load_snapshot,
+    save_snapshot,
+    verify_sample_integrity,
 )
 from rdqa.sampling import (
     EDUCATOR_COL,
@@ -68,6 +74,8 @@ def _state() -> dict[str, Any]:
             "manual_page": 0,
             "indicator_rows": [],
             "indicator_warnings": [],
+            "calc_meta": None,
+            "version_frames": {},
             "context_key": None,
             "demo_cols": [],
         }
@@ -81,7 +89,9 @@ def _reset_for_context(state: dict[str, Any], key: str) -> None:
             "prep_report": None, "applied": None, "sample_df": None,
             "version_draft": None, "versions": [], "locked": None,
             "mode": "auto", "manual_ids": set(), "manual_page": 0,
-            "indicator_rows": [], "indicator_warnings": [],
+            "indicator_rows": [], "indicator_warnings": [], "calc_meta": None,
+            "version_frames": {}, "_reset_notice": None,
+            "_recovery_attempted": False,
             "demo_cols": [], "context_key": key,
         })
 
@@ -123,8 +133,14 @@ def render_rdqa_page() -> None:
         return
 
     state = _state()
+    had_locked = state.get("locked") is not None
     context_key = f"{getattr(result, 'input_file_hash', '')}|{result.population}"
     _reset_for_context(state, context_key)
+    if had_locked and state.get("locked") is None:
+        state["_reset_notice"] = (
+            "RDQA context changed — the previously locked sample was set aside. "
+            "A persisted snapshot may allow recovery (see notice below)."
+        )
 
     analyzed = result.cleaned_register
     if analyzed is None or analyzed.empty:
@@ -133,6 +149,62 @@ def render_rdqa_page() -> None:
 
     audit = RdqaAuditLogger(AUDIT_LOG)
     source_name = getattr(result, "input_file_name", "") or ""
+    file_hash = getattr(result, "input_file_hash", "") or ""
+    state["_file_hash"] = file_hash
+
+    # ---------- Session/dataset recovery ----------
+    # If this dataset has a persisted snapshot (e.g. after app restart) and the
+    # current session has no RDQA state yet, offer recovery of confirmed
+    # samples. Integrity-verified versions only.
+    if file_hash and not state["versions"] and not state.get("_recovery_attempted"):
+        state["_recovery_attempted"] = True
+        snap = load_snapshot(file_hash)
+        if snap and not snap.get("corrupt") and snap.get("versions"):
+            ok_versions = [v for v in snap["versions"]
+                           if getattr(v, "_integrity_ok", False)
+                           or verify_sample_integrity(v)]
+            bad_versions = [v for v in snap["versions"]
+                            if v not in ok_versions]
+            if bad_versions:
+                audit.log("integrity_verification_failed", file=source_name,
+                          versions=[v.version_id for v in bad_versions])
+                st.error(
+                    "A persisted RDQA sample failed integrity verification and "
+                    "was NOT restored. Regenerate the sample."
+                )
+            elif ok_versions:
+                latest = ok_versions[-1]
+                frame = snap["frames"].get(latest.version_id)
+                state["versions"] = ok_versions
+                state["locked"] = latest
+                state["population"] = latest.population
+                state["seed"] = latest.seed if latest.seed is not None else state["seed"]
+                state["version_frames"] = {
+                    v.version_id: snap["frames"][v.version_id]
+                    for v in ok_versions if v.version_id in snap["frames"]
+                }
+                if frame is not None:
+                    state["sample_df"] = frame
+                snap_state = snap.get("state") or {}
+                state["manual_ids"] = set(snap_state.get("manual_ids") or [])
+                state["mode"] = snap_state.get("mode", "auto")
+                state["calc_meta"] = snap_state.get("calc_meta")
+                ind = snap["indicators"].get(latest.version_id)
+                if ind:
+                    state["indicator_rows"] = ind
+                audit.log("sample_recovered", version=latest.version_id,
+                          population=latest.population, file=source_name,
+                          versions=len(ok_versions))
+                st.info(
+                    f"**Recovered confirmed sample {latest.version_id}** "
+                    f"({latest.actual_n:,} records, {latest.method} method) "
+                    "from the persisted snapshot for this dataset."
+                )
+        elif snap and snap.get("corrupt"):
+            st.warning("A persisted RDQA snapshot for this dataset is corrupt and was ignored.")
+
+    if state.get("_reset_notice"):
+        st.warning(state.pop("_reset_notice"))
 
     # ---------- Step 1: dataset summary ----------
     st.header("1. Dataset")
@@ -200,6 +272,23 @@ def render_rdqa_page() -> None:
             state["eligible"] = eligible
             state["applied"] = applied
             state["_eligible_pop"] = population
+            # Recovered-sample frame check: warn if the rebuilt eligible frame
+            # no longer matches the snapshot's recorded frame hash.
+            locked_now = state.get("locked")
+            if locked_now is not None and locked_now.frame_hash:
+                from rdqa.sampling import _hash_frame_ids
+                cur_hash = _hash_frame_ids(
+                    sorted(eligible[RECORD_ID_COL].astype(str).tolist())
+                )
+                if cur_hash != locked_now.frame_hash:
+                    st.warning(
+                        "The rebuilt eligible frame differs from the snapshot "
+                        "context (frame hash mismatch). The recovered sample "
+                        "membership is preserved, but verify the dataset before "
+                        "relying on it."
+                    )
+                    audit.log("frame_hash_mismatch", version=locked_now.version_id,
+                              file=source_name)
             # Sizing preview per domain
             domains = sampling_domains(population, eligible, resolved["region"])
             sizing_rows = []
@@ -283,6 +372,38 @@ def render_rdqa_page() -> None:
         _render_locked_and_indicators(state, analyzed, audit, source_name)
 
 
+def _persist_snapshot(state, audit, source_name: str) -> None:
+    """Write the dataset-scoped RDQA snapshot (versions + sample frames)."""
+    file_hash = state.get("_file_hash") or ""
+    if not file_hash or not state.get("versions"):
+        return
+    frames = {
+        vid: df for vid, df in (state.get("version_frames") or {}).items()
+        if df is not None
+    }
+    snap_state = {
+        "population": state.get("population"),
+        "mode": state.get("mode"),
+        "seed": state.get("seed"),
+        "manual_ids": sorted(state.get("manual_ids") or []),
+        "session_id": st.session_state.get("session_id", ""),
+        "saved_at": datetime.now(UTC).isoformat(),
+        "calc_meta": state.get("calc_meta"),
+    }
+    ind = {}
+    locked = state.get("locked")
+    if locked is not None and state.get("indicator_rows"):
+        ind[locked.version_id] = state["indicator_rows"]
+    try:
+        save_snapshot(file_hash, state["versions"], frames, snap_state, ind)
+        audit.log("snapshot_saved",
+                  version=locked.version_id if locked else None,
+                  versions=len(state["versions"]), file=source_name)
+    except Exception as exc:
+        audit.log("snapshot_failed", error=type(exc).__name__, file=source_name)
+        st.warning(f"Sample snapshot could not be persisted: {exc}")
+
+
 def _render_sample_review(state, eligible, work, audit, source_name, population) -> None:
     version = state["version_draft"]
     sample_df = state["sample_df"]
@@ -340,8 +461,10 @@ def _render_sample_review(state, eligible, work, audit, source_name, population)
         state["versions"].append(locked)
         state["locked"] = locked
         state["version_draft"] = None
+        state["version_frames"][locked.version_id] = sample_df
         audit.log("sample_confirmed", version=locked.version_id, population=population,
                   actual=locked.actual_n, method=locked.method, file=source_name)
+        _persist_snapshot(state, audit, source_name)
         st.success(f"Sample {locked.version_id} locked ({locked.actual_n:,} records).")
         st.rerun()
 
@@ -484,9 +607,11 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
         state["versions"].append(locked)
         state["locked"] = locked
         state["sample_df"] = sample_df
+        state["version_frames"][locked.version_id] = sample_df
         state["mode"] = "auto"
         audit.log("manual_sample_confirmed", version=locked.version_id, population=population,
                   actual=locked.actual_n, required=locked.required_n, file=source_name)
+        _persist_snapshot(state, audit, source_name)
         st.success(f"Manual sample {locked.version_id} locked ({locked.actual_n:,} records).")
         st.rerun()
 
@@ -548,6 +673,15 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
                            default=available_quarters, key="rdqa_quarters")
 
     if st.button("Calculate indicator results", type="primary", key="rdqa_calc"):
+        if not verify_sample_integrity(locked):
+            audit.log("integrity_verification_failed", version=locked.version_id,
+                      file=source_name)
+            st.error(
+                f"Sample {locked.version_id} failed integrity verification "
+                "(membership hash mismatch). Calculation refused — regenerate "
+                "or re-confirm the sample."
+            )
+            return
         audit.log("indicator_calculation_initiated", version=locked.version_id,
                   indicators=sel_ind, quarters=sel_q, file=source_name)
         resolved = resolve_columns(state["work"], ["record_id", "region"])
@@ -569,8 +703,20 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
             raise
         state["indicator_rows"] = rows
         state["indicator_warnings"] = warnings
+        state["calc_meta"] = {
+            "version_id": locked.version_id,
+            "population": locked.population,
+            "frame_hash": locked.frame_hash,
+            "config_hash": locked.config_hash,
+            "sample_hash": locked.sample_hash,
+            "indicators": list(sel_ind),
+            "periods": list(sel_q) if sel_q else ["Q1", "Q2"],
+            "computed_at": datetime.now(UTC).isoformat(),
+            "calculation": "analytics flag columns via rdqa.indicators (unique-UIC grain)",
+        }
         audit.log("indicator_calculation_completed", version=locked.version_id,
                   rows=len(rows), warnings=len(warnings), file=source_name)
+        _persist_snapshot(state, audit, source_name)
 
     for w in state["indicator_warnings"]:
         st.warning(w)
@@ -595,12 +741,33 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
         )
         needs_build = state.get("rdqa_export_sig") != export_sig
         if st.button("Generate RDQA Excel export", key="rdqa_export") or needs_build:
+            # §5.4 consistency: sample integrity + calc/version agreement.
+            if not verify_sample_integrity(locked):
+                audit.log("integrity_verification_failed", version=locked.version_id,
+                          file=source_name, context="export")
+                st.error(
+                    f"Sample {locked.version_id} failed integrity verification; "
+                    "export refused."
+                )
+                return
+            calc_meta = state.get("calc_meta") or {}
+            if calc_meta and calc_meta.get("version_id") not in (None, locked.version_id):
+                audit.log("calc_version_mismatch", version=locked.version_id,
+                          calc_version=calc_meta.get("version_id"), file=source_name)
+                st.warning(
+                    "Indicator results on screen belong to a different sample "
+                    "version; they will not be included in this export."
+                )
+                state["indicator_rows"] = []
             display_cols = state["demo_cols"] or None
             meta = {
                 "Sample Version": locked.version_id,
                 "Generated At": locked.created_at,
                 "Confirmed At": locked.confirmed_at or "",
                 "Algorithm": locked.algorithm_version,
+                "Sample Hash": locked.sample_hash,
+                "Calculation Version": (state.get("calc_meta") or {}).get("version_id") or "",
+                "Computed At": (state.get("calc_meta") or {}).get("computed_at") or "",
                 "Seed": locked.seed,
                 "Method": locked.method,
                 "Population": locked.population,

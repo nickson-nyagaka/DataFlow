@@ -76,6 +76,7 @@ class SampleVersion:
     population_info: dict[str, Any]
     source_file_name: str = ""
     notes: list[str] = field(default_factory=list)
+    sample_hash: str = ""  # SHA-256 integrity hash, stamped at confirm time
 
 
 def _now_iso() -> str:
@@ -327,10 +328,13 @@ def generate_sample(
 
 def confirm_version(version: SampleVersion, existing: list[SampleVersion]) -> SampleVersion:
     """Return a locked copy of a draft version with confirmation metadata."""
+    from rdqa.persistence import sample_hash
+
     locked = SampleVersion(**{**version.__dict__})
     locked.version_id = next_version_id(existing)
     locked.status = "locked"
     locked.confirmed_at = _now_iso()
+    locked.sample_hash = sample_hash(locked)
     return locked
 
 
