@@ -51,7 +51,7 @@ from rdqa.sampling import (
 )
 from rdqa.sizing import compute_sample_size
 from ui.download_helpers import render_deferred_download_button
-from ui.session import get_active_pipeline_result, render_access_guard
+from ui.session import get_active_pipeline_result
 
 PAGE_NAME = "RDQA Sampling"
 AUDIT_LOG = Path("runtime/audit/rdqa_log.jsonl")
@@ -59,6 +59,158 @@ MANUAL_PAGE_SIZE = 50
 
 SUPPORTED_KP = {"FSW", "MSM", "PWID", "TG"}
 VP_OPTIONS = ["FFX", "TRUCKERS"]
+
+# Independent-workflow onboarding: typology -> own upload -> own pipeline run.
+# AGYW is shown but blocked (unresolved master-sample sizing); TCS, HRG and
+# Commodities are intentionally not offered.
+TYPOLOGY_GROUPS = {
+    "Key Populations": ["FSW", "MSM", "PWID", "TG"],
+    "Vulnerable Populations": ["FFX", "TRUCKERS"],
+}
+BLOCKED_TYPELOGIES = ["AGYW"]
+UPLOAD_ACCEPT = [".xlsx", ".xls", ".xlsb", ".csv"]
+# RDQA typology -> pipeline population config (VP register covers FFX+Truckers)
+PIPELINE_POPULATION = {
+    "FSW": "FSW", "MSM": "MSM", "PWID": "PWID", "TG": "TG",
+    "FFX": "VP", "TRUCKERS": "VP",
+}
+
+
+def _rdqa_dataset() -> dict[str, Any]:
+    """Namespaced independent-workflow dataset state (isolated from the
+    main Reporting/Workflow session keys)."""
+    if "rdqa_dataset" not in st.session_state or st.session_state["rdqa_dataset"] is None:
+        st.session_state["rdqa_dataset"] = {"typology": None, "result": None,
+                                            "file_name": "", "file_hash": ""}
+    return st.session_state["rdqa_dataset"]
+
+
+def _reset_independent_state() -> None:
+    """Clear the independent dataset + sampling state (typology switch / new upload)."""
+    st.session_state["rdqa_dataset"] = {"typology": None, "result": None,
+                                        "file_name": "", "file_hash": ""}
+    st.session_state["rdqa"] = None
+
+
+def _render_onboarding() -> None:
+    """Step 1-2 of the independent workflow: typology selection, then upload."""
+    st.title("RDQA Sampling & Indicator Verification")
+    st.caption(
+        "Generate, review and manage programme-specific RDQA samples and "
+        "verification indicators — stratified sampling by Peer Educator, "
+        "locked sample versions, and quarterly indicator verification using "
+        "existing DataFlow calculations."
+    )
+
+    ds = _rdqa_dataset()
+    typology = ds.get("typology")
+
+    if typology is None:
+        st.header("1. Select typology")
+        st.caption("Choose the population group this register belongs to. "
+                   "You cannot proceed until a typology is selected.")
+        for group_name, options in TYPOLOGY_GROUPS.items():
+            st.subheader(group_name)
+            cols = st.columns(len(options))
+            for col, opt in zip(cols, options, strict=True):
+                with col:
+                    if st.button(opt, key=f"rdqa_typ_{opt}", use_container_width=True,
+                                 help=f"Start an RDQA workflow for {opt}"):
+                        ds["typology"] = opt
+                        ds["result"] = None
+                        ds["file_name"] = ""
+                        ds["file_hash"] = ""
+                        st.session_state["rdqa"] = None
+                        st.rerun()
+        st.subheader("Other supported programme")
+        for opt in BLOCKED_TYPELOGIES:
+            st.button(f"{opt} — unavailable", key=f"rdqa_typ_{opt}", disabled=True,
+                      help="AGYW sampling is blocked pending an approved "
+                           "master-sample sizing methodology.")
+        st.caption("TCS, HRG and Commodities are not supported RDQA sampling "
+                   "typologies in this release.")
+        return
+
+    # ---- Step 2: upload ----
+    st.header(f"2. Upload dataset — {typology}")
+    st.caption(
+        f"Selected typology: **{typology}** "
+        f"(pipeline population: `{PIPELINE_POPULATION[typology]}`). "
+        "Upload the programme register workbook (.xlsx/.xls/.xlsb/.csv). "
+        "The dataset is validated and processed by the standard DataFlow "
+        "pipeline before sampling."
+    )
+    c_back, c_change = st.columns([1, 3])
+    with c_back:
+        if st.button("← Change typology", key="rdqa_change_typ"):
+            _reset_independent_state()
+            st.rerun()
+
+    uploaded = st.file_uploader(
+        "Programme register file",
+        type=UPLOAD_ACCEPT,
+        key="rdqa_dataset_upload",
+    )
+    if uploaded is None:
+        return
+
+    file_bytes = uploaded.getvalue()
+    if st.button("Validate & process dataset", type="primary",
+                 key="rdqa_process_dataset"):
+        from core.exceptions import ProcessingStageError
+        from core.runner import run_full_pipeline
+
+        progress = st.progress(0.0, text="Starting dataset processing...")
+        status = st.empty()
+
+        def _overall_cb(pct: float, msg: str) -> None:
+            progress.progress(min(max(pct, 0.0), 1.0), text=msg)
+            status.caption(msg)
+
+        try:
+            with st.spinner("Running ingestion, cleaning, DQA and analytics..."):
+                result = run_full_pipeline(
+                    file_bytes=file_bytes,
+                    file_name=uploaded.name,
+                    population=PIPELINE_POPULATION[typology],
+                    period_mode="SEM",
+                    mask_identifiers=False,
+                    overall_callback=_overall_cb,
+                )
+        except ProcessingStageError as exc:
+            progress.empty()
+            st.error(
+                f"**Dataset validation failed:** {exc.message}\n\n"
+                f"{exc.remediation or 'Check the workbook structure and try again.'}",
+                icon="❌",
+            )
+            return
+        except Exception as exc:
+            progress.empty()
+            st.error(f"Dataset processing failed: {exc}", icon="❌")
+            return
+
+        progress.progress(1.0, text="Processing complete")
+        progress.empty()
+        ds["result"] = result
+        ds["file_name"] = uploaded.name
+        ds["file_hash"] = result.input_file_hash
+        st.session_state["rdqa"] = None  # fresh sampling state for new dataset
+        st.rerun()
+
+    # Validation summary once a result exists is rendered by the main flow;
+    # show interim dataset facts here after processing completes on rerun.
+    result = ds.get("result")
+    if result is not None:
+        analyzed = result.cleaned_register
+        st.success("Dataset processed successfully.")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Analyzed records", f"{len(analyzed):,}" if analyzed is not None else "0")
+        m2.metric("Total cohort", f"{result.total_cohort:,}")
+        m3.metric("DQA exceptions", f"{result.total_dqa_exceptions:,}")
+        m4.metric("Critical DQA", f"{result.critical_dqa_count:,}")
+        st.info("Continue below to review eligible records, exclusions and "
+                "duplicate handling, then generate the RDQA sample.")
 
 
 def _state() -> dict[str, Any]:
@@ -130,13 +282,12 @@ def render_rdqa_page() -> None:
         "DataFlow calculations."
     )
 
-    result = get_active_pipeline_result()
+    ds = _rdqa_dataset()
+    result = ds.get("result") if ds.get("result") is not None else get_active_pipeline_result()
     if result is None:
-        st.warning(
-            "No processed dataset is available. Complete **Upload Data** and "
-            "**Processing** first — RDQA reuses the cleaned, analyzed register."
-        )
+        _render_onboarding()
         return
+    typology = (ds.get("typology") or "").strip().upper()
 
     state = _state()
     had_locked = state.get("locked") is not None
@@ -234,6 +385,16 @@ def render_rdqa_page() -> None:
     c2.metric("Analyzed records", f"{len(analyzed):,}")
     c3.metric("Dataset population", result.population)
     c4.metric("Period mode", result.period_mode)
+    if ds.get("typology"):
+        st.caption(
+            f"Independent RDQA dataset — typology `{ds['typology']}`, "
+            f"file `{ds.get('file_name') or source_name}`, "
+            f"hash `{(ds.get('file_hash') or file_hash)[:12]}…`"
+        )
+        if st.button("↺ Change typology / upload a different dataset",
+                     key="rdqa_restart"):
+            _reset_independent_state()
+            st.rerun()
 
     # ---------- Step 2: population ----------
     st.header("2. Population")
@@ -248,9 +409,14 @@ def render_rdqa_page() -> None:
     work: pd.DataFrame = state["work"]
     prep: dict[str, Any] = state["prep_report"]
 
+    pop_options = _population_options(result.population, work) + ["AGYW (blocked)"]
+    pop_default = 0
+    if typology in pop_options:
+        pop_default = pop_options.index(typology)
     pop_col = st.selectbox(
         "RDQA population",
-        options=_population_options(result.population, work) + ["AGYW (blocked)"],
+        options=pop_options,
+        index=pop_default,
         key="rdqa_pop_select",
     )
     if pop_col.startswith("AGYW"):
@@ -925,5 +1091,6 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
 from ui.theme import inject_theme  # noqa: E402
 
 inject_theme()
-if render_access_guard(PAGE_NAME):
-    render_rdqa_page()
+# Independent workflow — no workflow-stage gate. Typology + own upload are
+# handled inside render_rdqa_page; falls back to an active pipeline result.
+render_rdqa_page()

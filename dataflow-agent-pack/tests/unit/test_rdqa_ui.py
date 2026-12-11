@@ -11,11 +11,8 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-from core.workflow_manager import (
-    PAGE_SCRIPT_PATHS,
-    get_required_preceding_stage,
-)
-from ui.session import check_page_access
+from core.workflow_manager import PAGE_SCRIPT_PATHS
+from ui.session import get_active_pipeline_result  # noqa: F401 - sanity import
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 UI_RDQA = str(PROJECT_ROOT / "ui" / "rdqa_sampling.py")
@@ -30,10 +27,12 @@ class TestRdqaRegistration:
     def test_page_registered_in_script_map(self):
         assert PAGE_SCRIPT_PATHS["RDQA Sampling"] == "ui/rdqa_sampling.py"
 
-    def test_page_gated_at_processed_stage(self):
-        # Without a processed pipeline result, access must be denied.
-        assert check_page_access("RDQA Sampling") is False
-        assert get_required_preceding_stage("RDQA Sampling") == "Data Quality review"
+    def test_page_independent_of_workflow_stage(self):
+        # RDQA Sampling is an independent workflow — accessible at any stage.
+        from core.workflow_manager import WorkflowStage, can_access_page
+
+        assert can_access_page("RDQA Sampling", WorkflowStage.EMPTY) is True
+        assert can_access_page("RDQA Sampling", WorkflowStage.PROCESSED) is True
 
     def test_app_navigation_includes_rdqa(self):
         src = Path(APP_PY).read_text(encoding="utf-8")
@@ -48,14 +47,64 @@ class TestRdqaRegistration:
 
 class TestRdqaPageRender:
     def test_rdqa_page_empty_state(self):
-        """Page renders cleanly with no session state; access guard warns."""
+        """Page renders onboarding (typology selection) with no session state."""
         at = AppTest.from_file(UI_RDQA, default_timeout=30)
         at.run()
         assert not at.exception
-        assert any(
-            "locked" in w.value.lower() or "no processed" in w.value.lower()
-            for w in at.warning
-        )
+        keys = {b.key for b in at.button}
+        assert "rdqa_typ_FSW" in keys
+        assert "rdqa_typ_MSM" in keys
+        assert "rdqa_typ_PWID" in keys
+        assert "rdqa_typ_FFX" in keys
+        assert "rdqa_typ_TRUCKERS" in keys
+        # No upload widget before typology selection.
+        assert len(at.file_uploader) == 0
+
+    def test_typology_before_upload(self):
+        """Selecting a typology reveals the dataset uploader."""
+        at = AppTest.from_file(UI_RDQA, default_timeout=30)
+        at.run()
+        at.button(key="rdqa_typ_FSW").click()
+        at.run()
+        assert not at.exception
+        assert len(at.file_uploader) == 1
+        assert at.file_uploader[0].key == "rdqa_dataset_upload"
+
+    def test_excluded_typologies_not_offered(self):
+        """AGYW blocked; TCS/HRG/Commodities never presented."""
+        at = AppTest.from_file(UI_RDQA, default_timeout=30)
+        at.run()
+        labels = " ".join(b.label for b in at.button).upper()
+        assert "AGYW" in labels  # shown but disabled
+        for excluded in ("TCS", "HRG", "COMMODIT"):
+            assert excluded not in labels
+
+    def test_agyw_button_disabled(self):
+        at = AppTest.from_file(UI_RDQA, default_timeout=30)
+        at.run()
+        agyw = [b for b in at.button if "AGYW" in b.label]
+        assert agyw and agyw[0].disabled
+
+    def test_independent_state_namespaced_and_reset(self):
+        """rdqa_dataset state exists, is namespaced, and reset_session clears it."""
+        src = Path(ui_path("session.py")).read_text(encoding="utf-8")
+        assert '"rdqa_dataset"' in src
+        # Reset must clear both buckets.
+        assert src.count('st.session_state["rdqa') >= 2
+
+    def test_rdqa_nav_section_above_reporting(self):
+        """app.py declares an RDQA nav section before the Reporting section."""
+        src = Path(APP_PY).read_text(encoding="utf-8")
+        assert '"RDQA"' in src
+        assert src.index('"RDQA"') < src.index('"Reporting"')
+        assert "RDQA Sampling" in src
+        assert "ui/rdqa_sampling.py" in src
+
+    def test_rdqa_ungated_in_workflow_rules(self):
+        """RDQA Sampling must not be workflow-stage gated or CSS-locked."""
+        src = Path(APP_PY).read_text(encoding="utf-8")
+        rules_block = src[src.index("workflow_page_rules"):]
+        assert '("RDQA Sampling", "rdqa")' not in rules_block
 
     def test_app_bootstrap_still_clean(self):
         """app.py navigation render unaffected by the new page entry."""

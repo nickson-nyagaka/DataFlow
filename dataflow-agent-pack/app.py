@@ -38,6 +38,8 @@ pages = {
         st.Page("ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
         st.Page("ui/analytics.py", title="Analytics", icon=":material/analytics:"),
         st.Page("ui/exports.py", title="Export Reports", icon=":material/download:"),
+    ],
+    "RDQA": [
         st.Page("ui/rdqa_sampling.py", title="RDQA Sampling", icon=":material/fact_check:"),
     ],
     "Reporting": [
@@ -63,6 +65,15 @@ with st.sidebar:
     if st.button(toggle_label, use_container_width=True, key="theme_toggle_btn", help=toggle_help):
         st.session_state["theme_mode"] = "light" if is_dark else "dark"
         st.rerun()
+
+    st.divider()
+
+    # Independent RDQA workflow entry point — always accessible, no workflow prerequisite
+    st.markdown("#### 🧪 Programme Verification")
+    st.caption("Generate, review and manage programme-specific RDQA samples and verification indicators.")
+    if st.button("RDQA Sampling", type="primary", use_container_width=True,
+                 help="Open the independent RDQA sampling & indicator verification workflow"):
+        st.switch_page("ui/rdqa_sampling.py")
 
     st.divider()
 
@@ -150,7 +161,6 @@ workflow_page_rules = [
     ("Dashboard", "dashboard"),
     ("Analytics", "analytics"),
     ("Export Reports", "exports"),
-    ("RDQA Sampling", "rdqa"),
 ]
 locked_selectors = []
 for p_title, file_slug in workflow_page_rules:
