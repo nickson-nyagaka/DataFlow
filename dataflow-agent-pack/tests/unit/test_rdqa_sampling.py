@@ -249,6 +249,23 @@ class TestGenerateSample:
         b = assign_record_ids(df.iloc[::-1].reset_index(drop=True), "kp_vp_unique_identifier_code")
         assert set(a) == set(b)  # order-independent
 
+    def test_generate_from_work_equivalent(self):
+        """generate_sample_from_work must produce identical results to
+        generate_sample (which wraps it) — same seed, same membership."""
+        from rdqa.sampling import generate_sample_from_work
+        df = make_frame({"PE1": 300, "PE2": 300})
+        _, v1, _ = generate_sample(df, "FSW", seed=42)
+        work, prep = prepare_frame(df, "FSW")
+        _, v2, _ = generate_sample_from_work(
+            work, "FSW", seed=42, prep_report=prep
+        )
+        assert v1.selected_ids == v2.selected_ids
+        assert v1.frame_hash == v2.frame_hash
+        assert v1.config_hash == v2.config_hash
+        # Without prep_report it is derived from the frame — still identical.
+        _, v3, _ = generate_sample_from_work(work, "FSW", seed=42)
+        assert v3.selected_ids == v1.selected_ids
+
 
 class TestManualVersion:
     def test_manual_version_and_confirm(self):

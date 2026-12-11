@@ -222,7 +222,36 @@ def generate_sample(
     """Generate a stratified sample. Returns (sample_df, version_draft, report)."""
     pop = population.strip().upper()
     work, prep_report = prepare_frame(df, pop)
-    region_col = prep_report["resolved_columns"]["region"]
+    return generate_sample_from_work(
+        work, pop, seed, filters=filters,
+        source_file_name=source_file_name, prep_report=prep_report,
+    )
+
+
+def generate_sample_from_work(
+    work: pd.DataFrame,
+    population: str,
+    seed: int,
+    filters: dict[str, list[str]] | None = None,
+    source_file_name: str = "",
+    prep_report: dict[str, Any] | None = None,
+) -> tuple[pd.DataFrame, SampleVersion, dict[str, Any]]:
+    """Generate a sample from an already-prepared working frame.
+
+    ``work`` must be the output of :func:`prepare_frame` (contains
+    ``_rdqa_record_id``, ``_rdqa_educator``, ``_rdqa_exclusion_reason``).
+    Passing ``prep_report`` avoids recomputing exclusion metadata; when
+    omitted it is derived from the frame's exclusion-reason column.
+    """
+    pop = population.strip().upper()
+    if prep_report is None:
+        excl = (
+            work["_rdqa_exclusion_reason"].value_counts().to_dict()
+            if "_rdqa_exclusion_reason" in work.columns else {}
+        )
+        prep_report = {"exclusions": {k: int(v) for k, v in excl.items() if k}}
+    resolved = resolve_columns(work, ["region"])
+    region_col = resolved["region"]
 
     eligible, applied = apply_population_and_filters(work, pop, filters)
 
@@ -251,14 +280,16 @@ def generate_sample(
             notes.extend(size.notes)
             continue
 
-        # Stratify by educator within the domain.
-        strata_sizes = dom_df.groupby(EDUCATOR_COL, sort=True).size().to_dict()
+        # Stratify by educator within the domain — single groupby pass.
+        grouped = {
+            str(k): g for k, g in dom_df.groupby(EDUCATOR_COL, sort=True)
+        }
+        strata_sizes = {str(k): len(g) for k, g in grouped.items()}
         alloc = allocate_proportional(strata_sizes, size.required_n)
         allocation_report[domain["group"]] = {str(k): int(v) for k, v in alloc.items()}
 
         members = {
-            str(k): g[RECORD_ID_COL].tolist()
-            for k, g in dom_df.groupby(EDUCATOR_COL, sort=True)
+            k: g[RECORD_ID_COL].tolist() for k, g in grouped.items()
         }
         picked = select_within_strata(members, alloc, seed=seed)
         ids = flatten_selection(picked)

@@ -44,7 +44,8 @@ def _style_header(ws, row: int = 1, max_col: int | None = None) -> None:
         cell.fill = HEADER_FILL
         cell.font = HEADER_FONT
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    ws.freeze_panes = ws.cell(row=row + 1, column=1)
+    # String form avoids creating a real cell that would shift ws.append rows.
+    ws.freeze_panes = f"A{row + 1}"
 
 
 def _autosize(ws, max_width: int = 60) -> None:
@@ -67,18 +68,45 @@ def _write_frame(ws, df: pd.DataFrame, title: str | None = None, start_row: int 
     for j, col in enumerate(df.columns, start=1):
         ws.cell(row=r, column=j, value=_safe_cell(str(col)))
     _style_header(ws, row=r, max_col=len(df.columns))
+    header_row = r
     r += 1
-    for _, row in df.iterrows():
-        for j, col in enumerate(df.columns, start=1):
-            v = row[col]
-            if isinstance(v, float) and pd.isna(v):
-                v = None
-            elif isinstance(v, (list, dict, tuple, set)):
-                v = json.dumps(v, default=str)
-            ws.cell(row=r, column=j, value=_safe_cell(v))
+
+    # Fast path: emit rows via ws.append (C-level) instead of per-cell writes.
+    # Only object/string columns need per-value sanitization; numeric and
+    # datetime columns are appended raw after a one-pass NaN->None conversion.
+    sanitize_idx = [
+        i for i, c in enumerate(df.columns)
+        if df[c].dtype == object
+        or pd.api.types.is_string_dtype(df[c])
+        or str(df[c].dtype) in ("string", "str")
+    ]
+    nan_cols = [
+        c for c in df.columns
+        if c not in {df.columns[i] for i in sanitize_idx}
+        and df[c].isna().any()
+    ]
+    if nan_cols:
+        df = df.copy()
+        for c in nan_cols:
+            df[c] = df[c].astype(object).where(df[c].notna(), None)
+
+    for tup in df.itertuples(index=False, name=None):
+        vals = list(tup)
+        for i in sanitize_idx:
+            v = vals[i]
+            if isinstance(v, (list, dict, tuple, set)):
+                vals[i] = _safe_cell(json.dumps(v, default=str))
+            elif v is None:
+                vals[i] = None
+            else:
+                try:
+                    is_na = bool(pd.isna(v))
+                except (TypeError, ValueError):
+                    is_na = False
+                vals[i] = None if is_na else _safe_cell(v)
+        ws.append(vals)
         r += 1
     if len(df.columns) > 0 and len(df) > 0:
-        header_row = r - len(df) - (2 if title else 1)
         ws.auto_filter.ref = (
             f"A{header_row}:{get_column_letter(len(df.columns))}{r - 1}"
         )

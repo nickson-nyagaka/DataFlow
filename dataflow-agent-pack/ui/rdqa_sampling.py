@@ -40,7 +40,7 @@ from rdqa.sampling import (
     apply_population_and_filters,
     build_manual_version,
     confirm_version,
-    generate_sample,
+    generate_sample_from_work,
     prepare_frame,
     sampling_domains,
 )
@@ -334,8 +334,9 @@ def render_rdqa_page() -> None:
         audit.log("sampling_initiated", population=population, seed=state["seed"],
                   method="auto", file=source_name)
         with st.spinner("Generating stratified sample by peer educator..."):
-            sample_df, version, report = generate_sample(
-                analyzed, population, seed=state["seed"], source_file_name=source_name,
+            sample_df, version, report = generate_sample_from_work(
+                work, population, seed=state["seed"],
+                source_file_name=source_name, prep_report=state["prep_report"],
             )
             # Re-derive eligible under same rules for consistency
             eligible2, applied2 = apply_population_and_filters(work, population)
