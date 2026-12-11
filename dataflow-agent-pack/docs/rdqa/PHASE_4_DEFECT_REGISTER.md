@@ -25,3 +25,10 @@ known non-defect limitations are tracked in the decision register.
 - Every fix: regression test + full RDQA suite + diff review + doc update.
 - Programme-definition mismatches are decision-register items, not code
   defects, unless the code contradicts an approved rule.
+
+---
+
+## Phase 5 note
+
+Defect tracking continues in `PHASE_5_DEFECT_REGISTER.md` (DF-05-xx IDs).
+Watch items W-01…W-05 remain open pending programme decisions.
