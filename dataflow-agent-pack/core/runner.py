@@ -28,6 +28,7 @@ from core.config_models import load_population_config
 from core.exceptions import ProcessingStageError
 from core.ingestion import ingest_workbook
 from core.progress_manager import ProgressManager
+from core.record_validation import count_unique_client_ids
 from core.validation import RULE_DEFINITIONS, DQAResults, run_dqa
 from reporting.package_builder import build_export_summary, build_reporting_package
 
@@ -264,7 +265,7 @@ def run_full_pipeline(
         if not kp_clean.empty:
             kp_processed = process_kplhiv_frame(kp_clean)
             kp_summary_df = compute_kplhiv_summary(kp_processed)
-            active_kplhiv = len(kp_processed)
+            active_kplhiv = count_unique_client_ids(kp_processed, kind="kplhiv")
         else:
             kp_summary_df = pd.DataFrame()
             active_kplhiv = 0
@@ -319,7 +320,7 @@ def run_full_pipeline(
         total_duration = round(time.perf_counter() - start_total, 3)
 
         # Pre-compute Presentation Analytics (ZERO formulas in ui/)
-        total_cohort = len(reg_clean)
+        total_cohort = count_unique_client_ids(reg_clean, kind="register")
         crit_count = dqa_results.severity_counts.get("Critical", 0)
         major_count = dqa_results.severity_counts.get("Major", 0)
         minor_count = dqa_results.severity_counts.get("Minor", 0)
@@ -672,16 +673,8 @@ def run_consolidated_pipeline(
         )
 
         total_duration = round(time.perf_counter() - start_total, 3)
-        total_cohort = (
-            int(summary_df["TotalCohort"].sum())
-            if not summary_df.empty and "TotalCohort" in summary_df.columns
-            else len(reg_clean)
-        )
-        active_kplhiv = (
-            int(summary_df["Total_KPLHIV"].sum())
-            if not summary_df.empty and "Total_KPLHIV" in summary_df.columns
-            else len(kp_clean)
-        )
+        total_cohort = count_unique_client_ids(reg_clean, kind="register")
+        active_kplhiv = count_unique_client_ids(kp_clean, kind="kplhiv")
         crit_count = dqa_results.severity_counts.get("Critical", 0)
         major_count = dqa_results.severity_counts.get("Major", 0)
         minor_count = dqa_results.severity_counts.get("Minor", 0)

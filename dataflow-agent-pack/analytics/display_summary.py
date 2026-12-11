@@ -653,7 +653,7 @@ def compute_display_analytics(
 
     # 3. ART & Viral Suppression (Care & Treatment)
     art_data = extract_art_cascade(summary_df, kp_analyzed, period_mode)
-    active_kplhiv = art_data["Active KPLHIV"]
+    art_data["Active KPLHIV"] = active_kplhiv
     on_art = art_data["On ART"]
     vl_done = art_data["Viral Load Done"]
     suppressed = art_data["Suppressed (<1000 cp/ml)"]

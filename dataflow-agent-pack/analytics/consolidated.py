@@ -249,12 +249,14 @@ def compute_consolidated_register_indicators(
     if "county" in kvp_merged.columns:
         kvp_merged["county"] = _vectorized_clean_county(kvp_merged["county"])
 
-    # Ensure standard UIC reference column exists
+    # Ensure standard UIC reference column exists (no fabricated identifiers)
     if "kp_vp_unique_identifier_code" not in kvp_merged.columns:
         if "kp_vp_unique_identifier_code_" in kvp_merged.columns:
             kvp_merged["kp_vp_unique_identifier_code"] = kvp_merged["kp_vp_unique_identifier_code_"]
         else:
-            kvp_merged["kp_vp_unique_identifier_code"] = [f"ROW_{i}" for i in range(len(kvp_merged))]
+            kvp_merged["kp_vp_unique_identifier_code"] = pd.Series(
+                pd.NA, index=kvp_merged.index, dtype="string"
+            )
 
     # Notebook Cell 16: Age group calculation (vectorized)
     ages = pd.to_numeric(kvp_merged.get("age", pd.Series(np.nan, index=kvp_merged.index)), errors="coerce")
@@ -619,7 +621,9 @@ def compute_consolidated_kplhiv_summary(
         if "kp_vp_unique_identifier_code" in ckp.columns:
             ckp["kp_vp_unique_identifier_code_"] = ckp["kp_vp_unique_identifier_code"]
         else:
-            ckp["kp_vp_unique_identifier_code_"] = [f"KPL_{i}" for i in range(len(ckp))]
+            ckp["kp_vp_unique_identifier_code_"] = pd.Series(
+                pd.NA, index=ckp.index, dtype="string"
+            )
 
     ckp["kp_vp_unique_identifier_code_"] = (
         ckp["kp_vp_unique_identifier_code_"].astype("string").str.strip().str.upper()

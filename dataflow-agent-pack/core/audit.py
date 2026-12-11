@@ -23,6 +23,7 @@ class SheetAudit:
     detected_skiprows: int = 0
     input_sha256: str = ""
     cleaned_sha256: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def total_dropped(self) -> int:
         return self.dropped_empty_rows + sum(self.dropped_records.values())

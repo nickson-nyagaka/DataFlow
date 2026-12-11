@@ -34,11 +34,13 @@ import python_calamine
 from janitor import clean_names
 
 from core.exceptions import ProcessingStageError
+from core.record_validation import filter_client_records
 from core.template_schema import (
     KPLHIV_HEADERS,
     REGISTER_DEMOGRAPHIC_HEADERS,
     REGISTER_ENCOUNTER_HEADERS,
 )
+from core.workbook_inventory import get_workbook_sheet_inventory, visibility_map
 
 CONSOLIDATION_TYPOLOGIES: tuple[str, ...] = ("FSW", "MSM", "PWID", "TG", "VP")
 MIN_CONSOLIDATION_TYPOLOGIES = 2
@@ -143,6 +145,7 @@ class TypologyConsolidationStats:
     kplhiv_blank_excluded: int
     kplhiv_retained_rows: int
     kplhiv_duplicate_uics: int
+    record_validation: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -293,9 +296,16 @@ def _is_row_non_empty(row: list[Any]) -> bool:
 
 
 def _find_sheet_for_typology(
-    sheet_names: list[str], typology: str, kind: str
+    sheet_names: list[str],
+    typology: str,
+    kind: str,
+    visibility: dict[str, str] | None = None,
 ) -> tuple[str | None, list[str]]:
-    """Matches Register (or typology alias e.g. MSM) or KPLHIV worksheet cleanly."""
+    """Matches Register (or typology alias e.g. MSM) or KPLHIV worksheet cleanly.
+
+    When ``visibility`` is supplied, visible worksheets are preferred over
+    hidden/very-hidden worksheets with equivalent names.
+    """
     clean_map = {str(s).strip().lower(): s for s in sheet_names}
     typ_l = typology.strip().lower()
     if kind == "Register":
@@ -303,9 +313,19 @@ def _find_sheet_for_typology(
     else:
         candidates = ["kplhiv", f"{typ_l}_kplhiv", f"{typ_l} kplhiv"]
 
-    for cand in candidates:
-        if cand in clean_map:
-            return clean_map[cand], candidates
+    def _hidden(name: str) -> bool:
+        return visibility is not None and str(visibility.get(name, "visible")).lower() in {
+            "hidden",
+            "veryhidden",
+        }
+
+    for prefer_visible in (True, False):
+        for cand in candidates:
+            if cand in clean_map:
+                sheet = clean_map[cand]
+                if prefer_visible and _hidden(sheet):
+                    continue
+                return sheet, candidates
     return None, candidates
 
 
@@ -541,7 +561,11 @@ def _validate_single_workbook_core(
     file_name: str,
     typology: str,
     return_frames: bool = False,
-) -> tuple[DatasetValidationResult, tuple[pd.DataFrame, int, int] | None, tuple[pd.DataFrame, int, int] | None]:
+) -> tuple[
+    DatasetValidationResult,
+    tuple[pd.DataFrame, int, int, dict[str, int]] | None,
+    tuple[pd.DataFrame, int, int, dict[str, int]] | None,
+]:
     """Opens a workbook ONCE with calamine, validates Register + KPLHIV, and optionally returns DataFrames."""
     typ = typology.strip().upper()
     ext = Path(file_name).suffix.lower()
@@ -618,11 +642,16 @@ def _validate_single_workbook_core(
         )
         return DatasetValidationResult(typ, file_name, False, fail_reg, fail_kpl, f"{typ}: Unreadable workbook"), None, None
 
-    reg_bundle: tuple[pd.DataFrame, int, int] | None = None
-    kpl_bundle: tuple[pd.DataFrame, int, int] | None = None
+    try:
+        sheet_vis = visibility_map(get_workbook_sheet_inventory(file_bytes=file_bytes, file_name=file_name))
+    except Exception:
+        sheet_vis = {}
+
+    reg_bundle: tuple[pd.DataFrame, int, int, dict[str, int]] | None = None
+    kpl_bundle: tuple[pd.DataFrame, int, int, dict[str, int]] | None = None
 
     # 1. Register validation (single sheet read)
-    reg_sheet, _ = _find_sheet_for_typology(sheets, typ, "Register")
+    reg_sheet, _ = _find_sheet_for_typology(sheets, typ, "Register", visibility=sheet_vis or None)
     if reg_sheet is None:
         reg_res = WorksheetValidationResult(
             typology=typ,
@@ -639,8 +668,19 @@ def _validate_single_workbook_core(
         raw_h, c_cnt = _extract_raw_headers_and_width(reg_rows_raw, HEADER_SKIPROWS)
         if return_frames:
             reg_df, raw_cnt, blank_cnt = _rows_to_dataframe(reg_rows_raw, raw_h, c_cnt)
+            reg_df, reg_val = filter_client_records(reg_df, kind="register")
             r_cnt = int(len(reg_df))
-            reg_bundle = (reg_df, raw_cnt, blank_cnt)
+            reg_bundle = (
+                reg_df,
+                raw_cnt,
+                blank_cnt + int(reg_val.blank_rows_excluded),
+                {
+                    "non_record_rows_excluded": int(reg_val.non_record_rows_excluded),
+                    "partial_records": int(reg_val.partial_records),
+                    "missing_uic_records": int(reg_val.missing_uic_records),
+                    "valid_records": int(reg_val.valid_records),
+                },
+            )
         else:
             data_slice = reg_rows_raw[HEADER_SKIPROWS + 1 :] if len(reg_rows_raw) > HEADER_SKIPROWS + 1 else []
             r_cnt = sum(1 for r in data_slice if _is_row_non_empty(r))
@@ -648,7 +688,7 @@ def _validate_single_workbook_core(
         reg_res = _validate_register_structure(typ, file_name, reg_sheet, raw_h, c_cnt, r_cnt)
 
     # 2. KPLHIV validation (single sheet read)
-    kpl_sheet, _ = _find_sheet_for_typology(sheets, typ, "KPLHIV")
+    kpl_sheet, _ = _find_sheet_for_typology(sheets, typ, "KPLHIV", visibility=sheet_vis or None)
     if kpl_sheet is None:
         kpl_res = WorksheetValidationResult(
             typology=typ,
@@ -665,8 +705,19 @@ def _validate_single_workbook_core(
         raw_h, c_cnt = _extract_raw_headers_and_width(kpl_rows_raw, HEADER_SKIPROWS)
         if return_frames:
             kpl_df, raw_cnt, blank_cnt = _rows_to_dataframe(kpl_rows_raw, raw_h, c_cnt)
+            kpl_df, kpl_val = filter_client_records(kpl_df, kind="kplhiv")
             r_cnt = int(len(kpl_df))
-            kpl_bundle = (kpl_df, raw_cnt, blank_cnt)
+            kpl_bundle = (
+                kpl_df,
+                raw_cnt,
+                blank_cnt + int(kpl_val.blank_rows_excluded),
+                {
+                    "non_record_rows_excluded": int(kpl_val.non_record_rows_excluded),
+                    "partial_records": int(kpl_val.partial_records),
+                    "missing_uic_records": int(kpl_val.missing_uic_records),
+                    "valid_records": int(kpl_val.valid_records),
+                },
+            )
         else:
             data_slice = kpl_rows_raw[HEADER_SKIPROWS + 1 :] if len(kpl_rows_raw) > HEADER_SKIPROWS + 1 else []
             r_cnt = sum(1 for r in data_slice if _is_row_non_empty(r))
@@ -996,7 +1047,14 @@ def consolidate_kp_workbooks(
             remediation="Inspect the validation table and fix all failing worksheets before processing.",
         )
 
-    def _load_one(typ: str) -> tuple[str, DatasetValidationResult, tuple[pd.DataFrame, int, int] | None, tuple[pd.DataFrame, int, int] | None]:
+    def _load_one(
+        typ: str,
+    ) -> tuple[
+        str,
+        DatasetValidationResult,
+        tuple[pd.DataFrame, int, int, dict[str, int]] | None,
+        tuple[pd.DataFrame, int, int, dict[str, int]] | None,
+    ]:
         fname, fbytes = files_by_typology[typ]
         ds_res, reg_b, kpl_b = _validate_single_workbook_core(
             fbytes, fname, typ, return_frames=True
@@ -1008,7 +1066,14 @@ def consolidate_kp_workbooks(
     if progress_callback:
         progress_callback(10.0, f"Reading & validating {total_active} KP workbooks ({active_desc})...")
 
-    loaded: dict[str, tuple[DatasetValidationResult, tuple[pd.DataFrame, int, int] | None, tuple[pd.DataFrame, int, int] | None]] = {}
+    loaded: dict[
+        str,
+        tuple[
+            DatasetValidationResult,
+            tuple[pd.DataFrame, int, int, dict[str, int]] | None,
+            tuple[pd.DataFrame, int, int, dict[str, int]] | None,
+        ],
+    ] = {}
     max_workers = min(total_active, os.cpu_count() or 2, 5)
     if max_workers > 1:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -1066,8 +1131,8 @@ def consolidate_kp_workbooks(
         fname, _ = files_by_typology[typ]
         ds_val, reg_b, kpl_b = loaded[typ]
         assert reg_b is not None and kpl_b is not None
-        clean_reg, reg_raw_cnt, reg_blank_cnt = reg_b
-        clean_kpl, kpl_raw_cnt, kpl_blank_cnt = kpl_b
+        clean_reg, reg_raw_cnt, reg_blank_cnt, reg_val_meta = reg_b
+        clean_kpl, kpl_raw_cnt, kpl_blank_cnt, kpl_val_meta = kpl_b
         reg_ret_cnt = int(len(clean_reg))
         kpl_ret_cnt = int(len(clean_kpl))
 
@@ -1099,6 +1164,7 @@ def consolidate_kp_workbooks(
             kplhiv_blank_excluded=kpl_blank_cnt,
             kplhiv_retained_rows=kpl_ret_cnt,
             kplhiv_duplicate_uics=kpl_dups,
+            record_validation={"register": reg_val_meta, "kplhiv": kpl_val_meta},
         )
         total_reg_raw += reg_raw_cnt
         total_reg_blank += reg_blank_cnt

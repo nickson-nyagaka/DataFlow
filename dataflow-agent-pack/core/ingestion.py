@@ -14,6 +14,8 @@ import pandas as pd
 from core.audit import SheetAudit, WorkbookAudit
 from core.config_models import PopulationConfig
 from core.exceptions import IngestionError, ProcessingStageError
+from core.record_validation import filter_client_records
+from core.workbook_inventory import get_workbook_sheet_inventory, visibility_map
 
 # Standard anchor columns used to auto-detect the header row in messy workbooks
 ANCHOR_COLUMNS = {
@@ -150,14 +152,33 @@ def get_workbook_sheet_names(file_path: Path) -> list[str]:
         ) from e
 
 
-def detect_sheet_name(available_sheets: list[str], aliases: list[str], sheet_type: str) -> str:
-    """Finds the best matching sheet name among available sheets using configured aliases."""
-    normalized_available = {normalize_token(s): s for s in available_sheets}
+def _is_hidden_sheet_state(state: str | None) -> bool:
+    return str(state or "visible").strip().lower() in {"hidden", "veryhidden"}
 
-    for alias in aliases:
-        norm_alias = normalize_token(alias)
-        if norm_alias in normalized_available:
-            return normalized_available[norm_alias]
+
+def detect_sheet_name(
+    available_sheets: list[str],
+    aliases: list[str],
+    sheet_type: str,
+    visibility: dict[str, str] | None = None,
+) -> str:
+    """Finds the best matching sheet name among available sheets using configured aliases.
+
+    When ``visibility`` is supplied, visible (or unknown-state) worksheets are
+    preferred over hidden/very-hidden worksheets with equivalent alias matches.
+    """
+    normalized_available: dict[str, list[str]] = {}
+    for sheet in available_sheets:
+        normalized_available.setdefault(normalize_token(sheet), []).append(sheet)
+
+    for prefer_visible in (True, False):
+        for alias in aliases:
+            norm_alias = normalize_token(alias)
+            for candidate in normalized_available.get(norm_alias, []):
+                if prefer_visible and visibility is not None:
+                    if _is_hidden_sheet_state(visibility.get(candidate)):
+                        continue
+                return candidate
 
     alias_desc = ", ".join(f"'{a}'" for a in aliases[:4])
     raise ProcessingStageError(
@@ -416,11 +437,19 @@ def ingest_workbook(
 
     available_sheets = get_workbook_sheet_names(p)
 
+    try:
+        sheet_inventory = get_workbook_sheet_inventory(p)
+        sheet_vis = visibility_map(sheet_inventory)
+    except Exception:
+        sheet_inventory = []
+        sheet_vis = {}
+
     # 1. Detect Register and KPLHIV sheets (D-012)
     reg_sheet = detect_sheet_name(
         available_sheets,
         population_config.sheet_aliases_register,
         sheet_type="Register",
+        visibility=sheet_vis or None,
     )
     kplhiv_aliases = population_config.sheet_aliases_kplhiv or [
         "KPLHIV",
@@ -432,7 +461,20 @@ def ingest_workbook(
         available_sheets,
         kplhiv_aliases,
         sheet_type="KPLHIV",
+        visibility=sheet_vis or None,
     )
+
+    hidden_required = [
+        name
+        for name in (reg_sheet, kp_sheet)
+        if name and sheet_vis.get(name) in {"hidden", "veryHidden"}
+    ]
+    if hidden_required:
+        audit.metadata["hidden_required_sheets"] = sorted(set(hidden_required))
+    if sheet_inventory:
+        audit.metadata["sheet_inventory"] = [
+            {"name": s.name, "state": s.state} for s in sheet_inventory
+        ]
 
     # 2. Auto-detect header skiprows
     reg_skiprows = detect_header_skiprows(
@@ -448,13 +490,14 @@ def ingest_workbook(
 
     # 3. Load sheets with string preservation (D-010)
     reg_df, reg_rows_in, reg_dropped_empty = load_sheet_frame(p, reg_sheet, reg_skiprows)
+    reg_df, reg_val_stats = filter_client_records(reg_df, kind="register")
     if reg_df.empty:
         raise ProcessingStageError(
             stage="Stage 1: Workbook Ingestion",
             operation="Register Worksheet Data Loading",
             worksheet=reg_sheet,
-            problem=f"The '{reg_sheet}' worksheet contains zero client records.",
-            likely_cause="All rows below the header row are completely blank or data was not saved.",
+            problem=f"The '{reg_sheet}' worksheet contains zero valid client records after excluding blank and formula-only rows.",
+            likely_cause="All rows below the header row are blank, contain only serial/formula artifacts, or data was not saved.",
             recommended_action=(
                 f"1. Open your Excel workbook.\n"
                 f"2. Inspect worksheet '{reg_sheet}'.\n"
@@ -463,6 +506,7 @@ def ingest_workbook(
             ),
         )
     kp_df, kp_rows_in, kp_dropped_empty = load_sheet_frame(p, kp_sheet, kp_skiprows)
+    kp_df, kp_val_stats = filter_client_records(kp_df, kind="kplhiv")
 
     # 4. Resolve column aliases
     from core.template_schema import build_register_template_mapping
@@ -544,6 +588,15 @@ def ingest_workbook(
         dropped_empty_rows=reg_dropped_empty,
         detected_skiprows=reg_skiprows,
         input_sha256=WorkbookAudit.compute_frame_hash(reg_df),
+        dropped_records={
+            "blank_rows_excluded": int(reg_val_stats.blank_rows_excluded),
+            "non_record_rows_excluded": int(reg_val_stats.non_record_rows_excluded),
+        },
+        metadata={
+            "valid_records": int(reg_val_stats.valid_records),
+            "partial_records": int(reg_val_stats.partial_records),
+            "missing_uic_records": int(reg_val_stats.missing_uic_records),
+        },
     )
     audit.add_sheet_audit(reg_audit)
 
@@ -554,6 +607,15 @@ def ingest_workbook(
         dropped_empty_rows=kp_dropped_empty,
         detected_skiprows=kp_skiprows,
         input_sha256=WorkbookAudit.compute_frame_hash(kp_df),
+        dropped_records={
+            "blank_rows_excluded": int(kp_val_stats.blank_rows_excluded),
+            "non_record_rows_excluded": int(kp_val_stats.non_record_rows_excluded),
+        },
+        metadata={
+            "valid_records": int(kp_val_stats.valid_records),
+            "partial_records": int(kp_val_stats.partial_records),
+            "missing_uic_records": int(kp_val_stats.missing_uic_records),
+        },
     )
     audit.add_sheet_audit(kp_audit)
 

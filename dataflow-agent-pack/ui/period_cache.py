@@ -12,6 +12,7 @@ import streamlit as st
 
 from analytics.demographics import compute_kpi_demographic_summary
 from analytics.display_summary import compute_display_analytics
+from core.record_validation import count_unique_client_ids
 from reporting.summary_builder import build_export_summary
 
 _CACHE_PREFIXES: tuple[str, ...] = (

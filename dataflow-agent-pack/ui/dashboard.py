@@ -54,6 +54,7 @@ from core.theme_tokens import (  # noqa: E402
     ROSE_400,
     WHITE,
 )
+from core.record_validation import count_unique_client_ids  # noqa: E402
 from core.workflow_manager import WorkflowStage  # noqa: E402
 from ui.period_cache import (  # noqa: E402
     filter_df_by_geo,
@@ -362,10 +363,14 @@ def render_dashboard() -> None:
     )
 
     filtered_total_cohort = (
-        len(filtered_reg) if (is_filtered and filtered_reg is not None) else total_cohort
+        count_unique_client_ids(filtered_reg, kind="register")
+        if (is_filtered and filtered_reg is not None)
+        else total_cohort
     )
     filtered_active_kplhiv = (
-        len(filtered_kp) if (is_filtered and filtered_kp is not None) else active_kplhiv
+        count_unique_client_ids(filtered_kp, kind="kplhiv")
+        if (is_filtered and filtered_kp is not None)
+        else active_kplhiv
     )
 
     # Cached presentation analytics for the selected dataset hash, period & geographical filters
