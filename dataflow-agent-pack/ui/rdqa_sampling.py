@@ -1245,13 +1245,14 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
             st.caption("Rows marked Peer Educator = GRAND TOTAL are population-level "
                        "counts recomputed at full-frame grain (not sums of educator rows).")
 
-        # Pivot: Peer Educator rows x (Quarter, Indicator) — count of
-        # sampled peers reached (Verified), with TOTAL margins.
+        # Pivot: Peer Educator rows x (Quarter, Indicator) — reported reach
+        # per educator (numbers reported to society / by the SR), TOTAL
+        # margins. Verified counts stay in the detail table and export.
         try:
             piv_src = df[df["Peer Educator"] != "(all)"].copy()
             if not piv_src.empty:
                 piv_src["_reach"] = pd.to_numeric(
-                    piv_src["Verified"], errors="coerce"
+                    piv_src["Reported"], errors="coerce"
                 ).fillna(0)
                 piv = piv_src.pivot_table(
                     index="Peer Educator",
@@ -1261,9 +1262,9 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
                     margins=True,
                     margins_name="TOTAL",
                 ).fillna(0).astype(int)
-                st.subheader("Indicator reach — sampled peers per educator")
+                st.subheader("Reported reach — per educator")
                 st.caption(
-                    "Count of sampled peers flagged for each service, "
+                    "Reported counts of peers reached for each service, "
                     "by peer educator and quarter."
                 )
                 st.dataframe(
