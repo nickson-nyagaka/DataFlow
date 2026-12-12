@@ -1,26 +1,26 @@
 @echo off
 setlocal EnableDelayedExpansion
 
-title DATAFLOW - Automated KP Data Pipeline
+title DATAFLOW - Multi-Module Gateway (KP / AYP / RDQA)
 cd /d "%~dp0"
 
 echo =======================================================
-echo    DATAFLOW - Automated KP Data Pipeline
+echo    DATAFLOW - Multi-Module Gateway (KP / AYP / RDQA)
 echo    Starting local privacy-preserving application...
 echo =======================================================
 echo.
 
 :: 1. Verify project directory and entry point
 set "PROJECT_DIR=%~dp0"
-if not exist "%PROJECT_DIR%app.py" (
-    if exist "%PROJECT_DIR%dataflow-agent-pack\app.py" (
+if not exist "%PROJECT_DIR%launcher.py" (
+    if exist "%PROJECT_DIR%dataflow-agent-pack\launcher.py" (
         cd /d "%PROJECT_DIR%dataflow-agent-pack"
         set "PROJECT_DIR=%CD%\"
     )
 )
 
-if not exist "%PROJECT_DIR%app.py" (
-    echo [ERROR] Streamlit entry point app.py not found in:
+if not exist "%PROJECT_DIR%launcher.py" (
+    echo [ERROR] Streamlit entry point launcher.py not found in:
     echo   "%PROJECT_DIR%"
     echo Please run this script from the DataFlow project folder.
     exit /b 1
@@ -66,7 +66,7 @@ if %ERRORLEVEL% EQU 0 (
 )
 
 echo [INFO] Starting Streamlit application in background...
-start /b "" "%VENV_PYTHON%" -m streamlit run "%PROJECT_DIR%app.py" --server.address=127.0.0.1 --server.port=%PORT% --browser.gatherUsageStats=false --server.headless=true
+start /b "" "%VENV_PYTHON%" -m streamlit run "%PROJECT_DIR%launcher.py" --server.address=127.0.0.1 --server.port=%PORT% --browser.gatherUsageStats=false --server.headless=true
 
 echo [INFO] Waiting for startup health check at %HEALTH_URL% (up to 60s)...
 set /a ELAPSED=0

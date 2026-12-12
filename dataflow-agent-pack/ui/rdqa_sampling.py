@@ -214,7 +214,8 @@ def _render_onboarding() -> None:
 
 
 def _state() -> dict[str, Any]:
-    if "rdqa" not in st.session_state:
+    # reset_session() / module switches store None — treat as uninitialized.
+    if st.session_state.get("rdqa") is None:
         st.session_state["rdqa"] = {
             "population": None,
             "seed": random.randint(1, 2_000_000_000),

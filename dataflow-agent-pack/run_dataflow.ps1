@@ -17,23 +17,23 @@ $ErrorActionPreference = "Stop"
 
 # 1. Project Directory Resolution & Verification
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (-not (Test-Path (Join-Path $ScriptDir "app.py"))) {
-    if (Test-Path (Join-Path $ScriptDir "dataflow-agent-pack\app.py")) {
+if (-not (Test-Path (Join-Path $ScriptDir "launcher.py"))) {
+    if (Test-Path (Join-Path $ScriptDir "dataflow-agent-pack\launcher.py")) {
         $ScriptDir = Join-Path $ScriptDir "dataflow-agent-pack"
-    } elseif (Test-Path (Join-Path $ScriptDir "..\app.py")) {
+    } elseif (Test-Path (Join-Path $ScriptDir "..\launcher.py")) {
         $ScriptDir = Split-Path -Parent $ScriptDir
     }
 }
 Set-Location $ScriptDir
 
-$AppEntry = Join-Path $ScriptDir "app.py"
+$AppEntry = Join-Path $ScriptDir "launcher.py"
 if (-not (Test-Path $AppEntry)) {
-    Write-Host "[ERROR] Streamlit entry point 'app.py' not found in $ScriptDir." -ForegroundColor Red
+    Write-Host "[ERROR] Streamlit entry point 'launcher.py' not found in $ScriptDir." -ForegroundColor Red
     exit 1
 }
 
 Write-Host "=======================================================" -ForegroundColor Cyan
-Write-Host "   DATAFLOW - Automated KP Data Pipeline               " -ForegroundColor Green
+Write-Host "   DATAFLOW - Multi-Module Gateway (KP / AYP / RDQA)               " -ForegroundColor Green
 Write-Host "   Privacy-Preserving Local Streamlit Application      " -ForegroundColor Green
 Write-Host "=======================================================" -ForegroundColor Cyan
 Write-Host "[INFO] Project Directory: $ScriptDir" -ForegroundColor Gray
@@ -160,7 +160,7 @@ Write-Host "-------------------------------------------------------" -Foreground
 Write-Host ""
 
 $streamlitArgs = @(
-    "-m", "streamlit", "run", "app.py",
+    "-m", "streamlit", "run", "launcher.py",
     "--server.address=127.0.0.1",
     "--server.port=$Port",
     "--browser.gatherUsageStats=false",
