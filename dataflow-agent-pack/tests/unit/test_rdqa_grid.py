@@ -19,7 +19,9 @@ def _eligible():
             "Peer Educator": ["P1", "P2", "P1"],
             "Age": [25, 30, 41],
             "Gender": ["F", "M", "F"],
-            "Reg Date": pd.to_datetime(["2024-01-01", "2024-02-01", "2024-03-01"]),
+            "Reg Date": pd.to_datetime(
+                ["2024-01-01", "2024-02-01", "2024-03-01"]
+            ),
             RECORD_ID_COL: ["r1", "r2", "r3"],
             "_rdqa_educator": ["P1", "P2", "P1"],
             "_rdqa_exclusion_reason": ["", "", ""],
@@ -55,7 +57,10 @@ def test_grid_options_filters_selection_pagination():
         isinstance(sel, dict) and sel.get("mode") in ("multiRow", "multiple")
     )
     # checkbox selection confined to a single column
-    checked = [c["field"] for c in opts["columnDefs"] if c.get("checkboxSelection")]
+    checked = [
+        c["field"] for c in opts["columnDefs"]
+        if c.get("checkboxSelection")
+    ]
     assert len(checked) == 1
 
 

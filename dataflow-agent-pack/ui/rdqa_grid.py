@@ -72,7 +72,8 @@ def build_grid_options(
         pre_selected_rows=preselected or [],
     )
     gb.configure_pagination(
-        enabled=True, paginationAutoPageSize=False, paginationPageSize=PAGE_SIZE
+        enabled=True, paginationAutoPageSize=False,
+        paginationPageSize=PAGE_SIZE,
     )
     try:
         gb.configure_side_bar(filters_panel=True, columns_panel=True)
@@ -93,7 +94,11 @@ def build_grid_options(
         if hidden:
             col_def["hide"] = True
             col_def["suppressColumnsToolPanel"] = True
-        if col_def.get("checkboxSelection") or col_def.get("headerCheckboxSelection"):
+        has_check = (
+            col_def.get("checkboxSelection")
+            or col_def.get("headerCheckboxSelection")
+        )
+        if has_check:
             if first_visible and not hidden:
                 col_def["checkboxSelection"] = True
                 col_def["headerCheckboxSelection"] = True
