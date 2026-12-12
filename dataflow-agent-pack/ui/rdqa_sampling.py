@@ -548,6 +548,21 @@ def render_rdqa_page() -> None:
         return
 
     # ---------- Step 4: sampling configuration ----------
+    # Sequential workflow indicator — each stage unlocks only after the
+    # preceding one completes.
+    if state["locked"] is not None:
+        step_txt = ("Step 5 of 5 — sample approved. Review the PE summary "
+                    "and dataset below, calculate indicators, then export.")
+    elif state["mode"] == "manual" or state.get("manual_ids"):
+        step_txt = ("Step 4 of 5 — adjust the sample (grid or PE proposal), "
+                    "then confirm to lock it.")
+    elif state["sample_df"] is not None:
+        step_txt = ("Step 3 of 5 — review the generated sample, then "
+                    "confirm to lock it.")
+    else:
+        step_txt = ("Step 3 of 5 — generate a stratified sample, or reject "
+                    "it and select records manually.")
+    st.caption(f"**{step_txt}**")
     st.header("3. Sampling")
     col_seed, col_gen, col_reject = st.columns([2, 2, 3])
     with col_seed:
@@ -1102,6 +1117,45 @@ def _build_educator_detail(state, locked) -> list[dict[str, Any]]:
     return detail
 
 
+def _render_pe_sample_summary(state, locked) -> None:
+    """Post-approval PE summary: subcounty | PE name | records | TOTAL row."""
+    sample_df = state.get("sample_df")
+    work = state.get("work")
+    if sample_df is None or work is None or sample_df.empty:
+        return
+    name_col = pe_display_name_column(work)
+    sub_col = resolve_column(work, "sub_county")
+    df = sample_df.copy()
+    if name_col and name_col in df.columns:
+        df["_pe_name"] = df[name_col].fillna("(missing)").astype(str)
+    else:
+        df["_pe_name"] = df.get(EDUCATOR_COL, "(unknown)")
+    if sub_col and sub_col in df.columns:
+        df["_sub"] = df[sub_col].fillna("(missing)").astype(str)
+    else:
+        df["_sub"] = "(all)"
+    t = (
+        df.groupby(["_sub", "_pe_name"], dropna=False)
+        .size().rename("Total records").reset_index()
+        .rename(columns={"_sub": "Subcounty", "_pe_name": "Peer Educator"})
+        .sort_values(["Subcounty", "Total records"], ascending=[True, False])
+    )
+    total = pd.DataFrame([{
+        "Subcounty": "TOTAL", "Peer Educator": "",
+        "Total records": int(t["Total records"].sum()),
+    }])
+    st.subheader("Sampled Peer Educators")
+    st.caption(
+        f"{int(t['Peer Educator'].nunique())} peer educators across "
+        f"{int((t['Subcounty'] != 'TOTAL').sum())} subcounties — "
+        "every eligible record of each selected educator is in the sample."
+    )
+    st.dataframe(
+        pd.concat([t, total], ignore_index=True),
+        use_container_width=True, hide_index=True,
+    )
+
+
 def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
     locked = state["locked"]
     st.header("5. Locked sample & quarterly indicators")
@@ -1109,6 +1163,18 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
         f"**{locked.version_id}** locked — {locked.actual_n:,} records "
         f"({locked.method} method, seed {locked.seed}, confirmed {locked.confirmed_at})."
     )
+
+    _render_pe_sample_summary(state, locked)
+
+    # Full sampled dataset — original columns, read-only review grid.
+    sample_df = state.get("sample_df")
+    if sample_df is not None and not sample_df.empty:
+        with st.expander(
+            f"Sampled dataset — {len(sample_df):,} records "
+            "(original columns)", expanded=False
+        ):
+            st.dataframe(sample_df, use_container_width=True, hide_index=True)
+    st.divider()
 
     # Indicator selection — never affects the sample.
     indicators = available_indicators(locked.population)
@@ -1178,6 +1244,30 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
         if not grand.empty:
             st.caption("Rows marked Peer Educator = GRAND TOTAL are population-level "
                        "counts recomputed at full-frame grain (not sums of educator rows).")
+
+        # Pivot: Peer Educator rows x (Quarter, Indicator) verification-rate
+        # columns, with TOTAL row/column margins.
+        try:
+            piv_src = df[df["Peer Educator"] != "(all)"].copy()
+            if not piv_src.empty:
+                piv_src["_vr"] = pd.to_numeric(
+                    piv_src["Verification Rate"], errors="coerce"
+                )
+                piv = piv_src.pivot_table(
+                    index="Peer Educator",
+                    columns=["Quarter", "Indicator"],
+                    values="_vr",
+                    aggfunc="first",
+                    margins=True,
+                    margins_name="TOTAL",
+                )
+                st.subheader("Verification rate by Peer Educator")
+                st.dataframe(
+                    piv.style.format("{:.1%}"),
+                    use_container_width=True,
+                )
+        except Exception:
+            pass
 
     # ---------- Export ----------
     st.header("6. Export")
