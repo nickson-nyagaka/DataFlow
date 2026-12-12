@@ -35,9 +35,11 @@ from rdqa.indicators import (
     results_to_frame,
 )
 from rdqa.pe_selection import (
+    pe_display_name_column,
     pe_distribution,
     pe_selection_audit,
     proposed_pe_keys,
+    sample_peer_educators,
     selected_pe_record_ids,
     subcounty_summary,
 )
@@ -917,6 +919,57 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
         f"{sel_df[sub_col_name].nunique():,}"
         if sub_col_name and sub_col_name in sel_df.columns else "—",
     )
+
+    # ---- PE-cluster proposal: sample whole Peer Educators (by name) ----
+    # Volume-balanced random draw per subcounty; every eligible record of a
+    # selected PE enters the sample. Target = approved sizing rule
+    # (10% / min 384; PWID per-region; AGYW 50%).
+    name_col = pe_display_name_column(work)
+    if st.button("Propose PE-based sample", key="rdqa_pe_cluster_propose"):
+        tbl, ids, audit_d = sample_peer_educators(
+            eligible, sub_col_name, name_col, total_required,
+            seed=state.get("seed"),
+        )
+        state["pe_cluster"] = {"table": tbl, "ids": ids, "audit": audit_d}
+        audit.log("pe_cluster_proposed", population=population,
+                  required_n=total_required, selected_pes=audit_d["selected_pes"],
+                  selected_records=len(ids), file=source_name)
+        st.rerun()
+
+    pc = state.get("pe_cluster")
+    if pc and pc.get("table") is not None:
+        tbl = pc["table"].copy()
+        tbl["Volume band"] = tbl["band"].map({0: "Low", 1: "Mid", 2: "High", -1: "-"})
+        show = tbl[tbl["selected"]][
+            ["Subcounty", "Peer Educator", "peers", "Volume band"]
+        ].rename(columns={"peers": "Total records", "Peer Educator": "Peer Educator"})
+        total_row = pd.DataFrame([{
+            "Subcounty": "TOTAL", "Peer Educator": "",
+            "Total records": int(show["Total records"].sum()),
+            "Volume band": "",
+        }])
+        st.subheader("Proposed Peer Educator sample")
+        st.caption(
+            f"Required sample: **{total_required:,}** records — "
+            f"selected PEs: **{int(tbl['selected'].sum())}**, "
+            f"records under them: **{len(pc['ids']):,}**."
+        )
+        st.dataframe(
+            pd.concat([show, total_row], ignore_index=True),
+            use_container_width=True, hide_index=True,
+        )
+        if st.button("Use this PE sample", type="primary",
+                     key="rdqa_pe_cluster_use"):
+            manual_ids.clear()
+            manual_ids.update(pc["ids"])
+            state["manual_ids"] = manual_ids
+            state["_pe_audit"] = pc["audit"]
+            state["_grid_nonce"] = state.get("_grid_nonce", 0) + 1
+            audit.log("pe_cluster_applied", population=population,
+                      selected_records=len(pc["ids"]), file=source_name)
+            _persist_manual_draft(state, audit, source_name, population)
+            st.rerun()
+        st.divider()
 
     grid_df = grid_display_frame(eligible)
     if aggrid_available():

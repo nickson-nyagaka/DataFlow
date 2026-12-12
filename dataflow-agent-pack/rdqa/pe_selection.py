@@ -213,3 +213,147 @@ def pe_selection_audit(
             pe_table["Boundary"].astype(str).str.contains("tie", case=False, na=False).any()
         ),
     }
+
+
+# ---------------------------------------------------------------------------
+# PE-cluster sampling: select whole Peer Educators; ALL their eligible records
+# form the verification sample. Target record count follows the approved
+# sizing rules (10% / min 384; PWID per-region; AGYW 50%).
+# ---------------------------------------------------------------------------
+
+def pe_display_name_column(df: pd.DataFrame) -> str | None:
+    """Resolve the column holding Peer Educator *names* (not codes)."""
+    from rdqa.fields import resolve_column
+
+    return resolve_column(df, "peer_educator_name") or resolve_column(
+        df, "peer_educator"
+    )
+
+
+def _volume_bands(counts: list[int], k: int = 3) -> list[int]:
+    """Assign band index 0=low .. k-1=high by peer count (ties -> same band)."""
+    s = sorted(set(counts))
+    if len(s) <= 1:
+        return [0] * len(counts)
+    bands = []
+    for c in counts:
+        # rank of c among distinct counts, scaled to k bands
+        idx = s.index(c)
+        bands.append(min(k - 1, idx * k // len(s)))
+    return bands
+
+
+def sample_peer_educators(
+    eligible: pd.DataFrame,
+    subcounty_col: str | None,
+    name_col: str | None,
+    required_n: int,
+    seed: int | None = None,
+) -> tuple[pd.DataFrame, set[str], dict[str, Any]]:
+    """Volume-balanced random PE selection per subcounty.
+
+    Within each subcounty, PEs are shuffled within volume bands (low/mid/
+    high) and dealt round-robin across bands — so high- and low-volume
+    educators are both represented and the draw is not biased to big PEs.
+    Subcounty quotas are proportional to subcounty peer totals; selection
+    stops once the running total of selected peers reaches ``required_n``.
+
+    Returns (selection_table, record_ids, audit_dict). The table has one
+    row per subcounty x PE with peers, band, selected flag; a synthetic
+    TOTAL row is appended by the caller for display.
+    """
+    edu_col = name_col or EDUCATOR_COL
+
+    sub = eligible.copy()
+    if subcounty_col and subcounty_col in sub.columns:
+        sub["_sc"] = _clean_key(sub[subcounty_col], MISSING_SUBCOUNTY_LABEL)
+    else:
+        sub["_sc"] = MISSING_SUBCOUNTY_LABEL
+    sub["_pe"] = _clean_key(sub[edu_col], MISSING_EDUCATOR_LABEL)
+
+    counts = (
+        sub.groupby(["_sc", "_pe"], dropna=False)
+        .size().rename("peers").reset_index()
+    )
+    counts["peers"] = counts["peers"].astype(int)
+    total_peers = int(counts["peers"].sum())
+    if total_peers == 0 or required_n <= 0:
+        return counts.assign(selected=False, band=-1)[
+            ["_sc", "_pe", "peers", "band", "selected"]
+        ].rename(columns={"_sc": "Subcounty", "_pe": "Peer Educator"}), set(), {
+            "required_n": required_n, "selected_pes": 0, "selected_records": 0,
+        }
+
+    # Proportional subcounty quotas (largest remainder), at least 1 PE-worth
+    # where the subcounty has PEs and quota > 0.
+    sub_totals = counts.groupby("_sc")["peers"].sum()
+    raw = {s: required_n * t / total_peers for s, t in sub_totals.items()}
+    quotas = {s: max(1, int(v)) for s, v in raw.items()}
+    # distribute leftover to largest fractional parts
+    leftover = required_n - sum(quotas.values())
+    fracs = sorted(raw, key=lambda s: raw[s] - int(raw[s]), reverse=True)
+    i = 0
+    while leftover > 0 and fracs:
+        quotas[fracs[i % len(fracs)]] += 1
+        leftover -= 1
+        i += 1
+
+    selected_keys: set[tuple[str, str]] = set()
+    running = 0
+    for sc in sorted(sub_totals.index):
+        if running >= required_n:
+            break
+        g = counts[counts["_sc"] == sc].copy()
+        g["band"] = _volume_bands(g["peers"].tolist())
+        # shuffle within each band, then deal round-robin low->high
+        band_queues = {}
+        for b in sorted(g["band"].unique()):
+            rows = g[g["band"] == b].sample(frac=1.0, random_state=seed)
+            band_queues[b] = list(rows["_pe"])
+        quota = min(quotas.get(sc, 1), len(g))
+        picked = 0
+        order = sorted(band_queues)  # low band first -> balances volume
+        while picked < quota and any(band_queues.values()):
+            for b in order:
+                if band_queues[b] and picked < quota:
+                    pe = band_queues[b].pop(0)
+                    selected_keys.add((sc, pe))
+                    picked += 1
+                    running += int(
+                        g.loc[g["_pe"] == pe, "peers"].iloc[0]
+                    )
+                    if running >= required_n:
+                        break
+            if running >= required_n:
+                break
+
+    # Band per PE within its subcounty (0=low .. 2=high).
+    counts["band"] = counts.groupby("_sc")["peers"].transform(
+        lambda s: pd.Series(_volume_bands(s.tolist()), index=s.index)
+    )
+    counts["selected"] = [
+        (sc, pe) in selected_keys for sc, pe in zip(counts["_sc"], counts["_pe"], strict=True)
+    ]
+
+    # Record IDs of all eligible rows belonging to selected PEs — keyed on
+    # the (subcounty, PE-name) pair using the name column directly.
+    ids: set[str] = set()
+    if selected_keys:
+        mask = [
+            (str(s), str(p)) in selected_keys
+            for s, p in zip(sub["_sc"], sub["_pe"], strict=True)
+        ]
+        ids = set(sub.loc[mask, RECORD_ID_COL].astype(str).tolist())
+
+    table = counts.rename(columns={"_sc": "Subcounty", "_pe": "Peer Educator"})[
+        ["Subcounty", "Peer Educator", "peers", "band", "selected"]
+    ]
+    audit_dict = {
+        "method": "pe_cluster_volume_balanced_v1",
+        "required_n": required_n,
+        "seed": seed,
+        "selected_pes": len(selected_keys),
+        "selected_records": len(ids),
+        "total_eligible_peers": total_peers,
+    }
+    return table, ids, audit_dict

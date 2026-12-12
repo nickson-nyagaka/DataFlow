@@ -5,8 +5,7 @@ Approved rules (Phase 0/1):
 - PWID: region-dependent — LER and COR use the 10%/384 rule independently
   (LER and COR are NOT pooled; pooling was never approved), all other
   regions are census (n = N).
-- AGYW: master-sample sizing is an unresolved programme decision — sampling
-  is blocked, never silently activated.
+- AGYW: 50% of the cohort (adjudicate template rule, confirmed by programme).
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from typing import Literal
 RuleKind = Literal["pct_min", "census", "blocked"]
 
 PCT_MIN_RULE = ("pct_min", 0.10, 384)
+AGYW_PCT_RULE = ("pct_min", 0.50, 0)
 CENSUS_RULE = ("census",)
 BLOCKED_RULE = ("blocked",)
 
@@ -30,7 +30,7 @@ POPULATION_RULES: dict[str, tuple] = {
     "FFX": PCT_MIN_RULE,
     "TRUCKERS": PCT_MIN_RULE,
     "TRU": PCT_MIN_RULE,
-    "AGYW": BLOCKED_RULE,
+    "AGYW": AGYW_PCT_RULE,
 }
 
 # Normalized region tokens that receive the percentage rule for PWID.

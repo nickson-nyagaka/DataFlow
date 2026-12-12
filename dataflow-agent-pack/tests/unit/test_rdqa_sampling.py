@@ -77,10 +77,10 @@ class TestSampleSize:
         cor = compute_sample_size("PWID", 300, region_group="COR")
         assert ler.required_n == 300 and cor.required_n == 300
 
-    def test_agyw_blocked(self):
+    def test_agyw_fifty_percent_rule(self):
         res = compute_sample_size("AGYW", 5000)
-        assert res.rule_kind == "blocked"
-        assert res.required_n == 0
+        assert res.rule_kind == "pct_min"
+        assert res.required_n == 2500
 
     def test_region_grouping(self):
         assert pwid_region_group("LER") == "LER"
@@ -233,15 +233,11 @@ class TestGenerateSample:
         assert sizing["OTHER_REGIONS"]["required_n"] == 300
         assert version.actual_n == 384 + 384 + 300
 
-    def test_agyw_blocked_no_sample(self):
+    def test_agyw_fifty_percent_sample(self):
         df = make_frame({"PE1": 1000})
         sample, version, report = generate_sample(df, "AGYW", seed=1)
-        assert version.actual_n == 0
-        assert version.required_n == 0
-        assert any(
-            "unresolved" in n.lower() or "pending" in n.lower()
-            for n in version.notes
-        )
+        assert version.required_n == 500
+        assert version.actual_n > 0
 
     def test_record_ids_stable(self):
         df = make_frame({"PE1": 100})

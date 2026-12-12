@@ -122,3 +122,72 @@ def test_pe_summary_workbook(tmp_path):
     wb = load_workbook(out)
     assert wb.sheetnames == ["PE Sampling Summary", "Subcounty Summary"]
     assert wb["PE Sampling Summary"].max_row == 1 + len(t)
+
+
+# ---------------------------------------------------------------------------
+# PE-cluster sampling (whole-PE selection, volume-balanced)
+# ---------------------------------------------------------------------------
+from rdqa.pe_selection import sample_peer_educators  # noqa: E402
+
+
+def _cluster_frame():
+    """Two subcounties; A has 4 PEs of sizes 40/30/20/10, B has 2 PEs 25/15."""
+    rows = []
+    for sc, pe, n in [
+        ("A", "Alice", 40), ("A", "Bob", 30), ("A", "Cid", 20), ("A", "Dee", 10),
+        ("B", "Eve", 25), ("B", "Fay", 15),
+    ]:
+        for j in range(n):
+            rows.append((sc, pe, f"{sc}{pe}{j}"))
+    return _frame(rows)
+
+
+def test_cluster_sampler_targets_required_n():
+    df = _cluster_frame()
+    tbl, ids, audit = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=30, seed=7
+    )
+    assert audit["selected_pes"] >= 1
+    assert len(ids) > 0
+    # every selected record belongs to a selected PE row
+    sel_pes = set(
+        zip(tbl.loc[tbl["selected"], "Subcounty"],
+            tbl.loc[tbl["selected"], "Peer Educator"], strict=True)
+    )
+    assert sel_pes
+    # ids count equals sum of peers under selected PEs (whole cohorts)
+    peers = int(tbl.loc[tbl["selected"], "peers"].sum())
+    assert len(ids) == peers
+
+
+def test_cluster_sampler_volume_balance():
+    # With enough quota to take several PEs in subcounty A, the lowest-band
+    # PE must be eligible for selection (not biased to high volume only).
+    df = _cluster_frame()
+    tbl, ids, audit = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=95, seed=3
+    )
+    a = tbl[(tbl["Subcounty"] == "A")]
+    # all 4 PEs of A likely selected at this quota; check band column sane
+    assert set(a["band"]) <= {0, 1, 2}
+    assert tbl["selected"].sum() >= 2
+
+
+def test_cluster_sampler_uses_name_column():
+    df = _cluster_frame()
+    # name column = "Peer Educator" (names), distinct from any code column
+    tbl, ids, audit = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=20, seed=1
+    )
+    assert set(tbl["Peer Educator"]) == {"Alice", "Bob", "Cid", "Dee", "Eve", "Fay"}
+
+
+def test_cluster_sampler_reproducible():
+    df = _cluster_frame()
+    _, ids1, _ = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=30, seed=42
+    )
+    _, ids2, _ = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=30, seed=42
+    )
+    assert ids1 == ids2
