@@ -94,12 +94,9 @@ def _reset_independent_state() -> None:
 
 def _render_onboarding() -> None:
     """Step 1-2 of the independent workflow: typology selection, then upload."""
-    st.title("RDQA Sampling & Indicator Verification")
     st.caption(
-        "Generate, review and manage programme-specific RDQA samples and "
-        "verification indicators — stratified sampling by Peer Educator, "
-        "locked sample versions, and quarterly indicator verification using "
-        "existing DataFlow calculations."
+        "Independent workflow — select a typology, upload the programme "
+        "register, then generate, review and verify RDQA samples."
     )
 
     ds = _rdqa_dataset()
