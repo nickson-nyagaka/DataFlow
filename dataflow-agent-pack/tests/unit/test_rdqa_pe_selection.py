@@ -71,7 +71,8 @@ def test_ties_disclosed_not_broken():
         ("A", "P3", "a5"),
     ])
     t = pe_distribution(df, "Sub County", "_rdqa_educator")
-    hi = t[(t["Subcounty"] == "A") & (t["Boundary"].astype(str).str.startswith("HIGHEST"))]
+    is_hi = t["Boundary"].astype(str).str.startswith("HIGHEST")
+    hi = t[(t["Subcounty"] == "A") & is_hi]
     assert set(hi["Peer Educator"]) == {"P1", "P2"}     # both tied PEs proposed
     assert "tie" in str(hi["Boundary"].iloc[0])
     audit = pe_selection_audit(t, proposed_pe_keys(t))
@@ -134,7 +135,8 @@ def _cluster_frame():
     """Two subcounties; A has 4 PEs of sizes 40/30/20/10, B has 2 PEs 25/15."""
     rows = []
     for sc, pe, n in [
-        ("A", "Alice", 40), ("A", "Bob", 30), ("A", "Cid", 20), ("A", "Dee", 10),
+        ("A", "Alice", 40), ("A", "Bob", 30),
+        ("A", "Cid", 20), ("A", "Dee", 10),
         ("B", "Eve", 25), ("B", "Fay", 15),
     ]:
         for j in range(n):
@@ -179,7 +181,9 @@ def test_cluster_sampler_uses_name_column():
     tbl, ids, audit = sample_peer_educators(
         df, "Sub County", "Peer Educator", required_n=20, seed=1
     )
-    assert set(tbl["Peer Educator"]) == {"Alice", "Bob", "Cid", "Dee", "Eve", "Fay"}
+    assert set(tbl["Peer Educator"]) == {
+        "Alice", "Bob", "Cid", "Dee", "Eve", "Fay"
+    }
 
 
 def test_cluster_sampler_reproducible():
