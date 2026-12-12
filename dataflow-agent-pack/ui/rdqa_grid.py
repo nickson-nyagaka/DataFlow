@@ -34,10 +34,7 @@ except Exception:  # pragma: no cover - dependency optional at import time
 PAGE_SIZE = 200
 GRID_HEIGHT = 560
 
-_FILTER_BY_DTYPE = {
-    "number": "agNumberColumnFilter",
-    "datetime": "agDateColumnFilter",
-}
+_SET_FILTER_MAX_UNIQUE = 500
 
 
 def aggrid_available() -> bool:
@@ -45,16 +42,30 @@ def aggrid_available() -> bool:
 
 
 def _column_filter_map(df: pd.DataFrame) -> dict[str, str]:
-    """Per-column AG Grid filter type inferred from dtype."""
+    """Per-column AG Grid filter type inferred from dtype.
+
+    Text-like columns with a manageable number of distinct values get a
+    set filter (checkbox list of observed values, like Excel's filter
+    dropdown); high-cardinality text gets a contains-text filter.
+    """
     out: dict[str, str] = {}
     for col in df.columns:
-        dt = str(df[col].dtype)
+        series = df[col]
+        dt = str(series.dtype)
         if any(t in dt for t in ("int", "float", "double", "decimal")):
             out[str(col)] = "agNumberColumnFilter"
         elif "datetime" in dt or "date" in dt:
             out[str(col)] = "agDateColumnFilter"
         else:
-            out[str(col)] = "agTextColumnFilter"
+            try:
+                nunique = int(series.nunique(dropna=True))
+            except Exception:
+                nunique = _SET_FILTER_MAX_UNIQUE + 1
+            out[str(col)] = (
+                "agSetColumnFilter"
+                if nunique <= _SET_FILTER_MAX_UNIQUE
+                else "agTextColumnFilter"
+            )
     return out
 
 
@@ -81,32 +92,37 @@ def build_grid_options(
         pass
     opts = gb.build()
 
-    # Typed filters per column + hide the internal record-id column.
-    # The builder marks every column checkboxSelection; keep it on the
-    # first visible column only so a single checkbox column renders.
+    # Typed filters per column; strip per-column checkbox flags — row
+    # selection is rendered by a dedicated pinned checkbox column instead
+    # of inside a data column.
     fmap = _column_filter_map(df)
-    first_visible = True
     for col_def in opts.get("columnDefs", []):
         field = str(col_def.get("field", ""))
-        hidden = field == RECORD_ID_COL
         col_def["filter"] = fmap.get(field, "agTextColumnFilter")
         col_def["sortable"] = True
-        if hidden:
+        col_def.pop("checkboxSelection", None)
+        col_def.pop("headerCheckboxSelection", None)
+        col_def.pop("headerCheckboxSelectionFilteredOnly", None)
+        if field == RECORD_ID_COL:
             col_def["hide"] = True
             col_def["suppressColumnsToolPanel"] = True
-        has_check = (
-            col_def.get("checkboxSelection")
-            or col_def.get("headerCheckboxSelection")
-        )
-        if has_check:
-            if first_visible and not hidden:
-                col_def["checkboxSelection"] = True
-                col_def["headerCheckboxSelection"] = True
-                first_visible = False
-            else:
-                col_def.pop("checkboxSelection", None)
-                col_def.pop("headerCheckboxSelection", None)
-                col_def.pop("headerCheckboxSelectionFilteredOnly", None)
+    # Dedicated selection column (UI chrome, not a dataset column).
+    opts["columnDefs"].insert(0, {
+        "colId": "_rdqa_select",
+        "headerName": "",
+        "width": 46,
+        "minWidth": 46,
+        "maxWidth": 46,
+        "pinned": "left",
+        "sortable": False,
+        "filter": False,
+        "resizable": False,
+        "suppressColumnsToolPanel": True,
+        "suppressMenu": True,
+        "checkboxSelection": True,
+        "headerCheckboxSelection": True,
+        "headerCheckboxSelectionFilteredOnly": True,
+    })
     opts.setdefault("defaultColDef", {})["resizable"] = True
     opts["defaultColDef"]["minWidth"] = 80
     return opts

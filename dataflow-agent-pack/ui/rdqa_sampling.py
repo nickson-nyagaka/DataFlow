@@ -872,7 +872,10 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
     st.header("4. Manual sample selection")
     manual_ids: set[str] = state["manual_ids"]
 
-    _render_pe_selection(state, eligible, work, audit, source_name, population)
+    # PE distribution analysis stays available as optional context —
+    # it never gates or pre-selects records in the spreadsheet grid.
+    with st.expander("Peer Educator summary by subcounty (optional)"):
+        _render_pe_selection(state, eligible, work, audit, source_name, population)
     st.divider()
 
     # Sizing reference
