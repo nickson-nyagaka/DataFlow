@@ -355,6 +355,7 @@ def render_rdqa_page() -> None:
                     state["sample_df"] = frame
                 snap_state = snap.get("state") or {}
                 state["manual_ids"] = set(snap_state.get("manual_ids") or [])
+                state["_grid_nonce"] = state.get("_grid_nonce", 0) + 1
                 state["mode"] = snap_state.get("mode", "auto")
                 state["calc_meta"] = snap_state.get("calc_meta")
                 ind = snap["indicators"].get(latest.version_id)
@@ -519,6 +520,7 @@ def render_rdqa_page() -> None:
                               population=population, dropped=dropped, file=source_name)
                 if kept:
                     state["manual_ids"] = set(kept)
+                    state["_grid_nonce"] = state.get("_grid_nonce", 0) + 1
                     state["mode"] = "manual"
                     state["_draft_restored"] = {
                         "count": len(kept),
@@ -574,6 +576,7 @@ def render_rdqa_page() -> None:
             state["version_draft"] = version
             state["mode"] = "auto"
             state["manual_ids"] = set()
+            state["_grid_nonce"] = state.get("_grid_nonce", 0) + 1
             state["last_report"] = report
             _clear_manual_draft(state, audit, source_name, population)
         audit.log("sample_generated", outcome="success", population=population, version=version.version_id or "DRAFT",
@@ -823,6 +826,7 @@ def _render_pe_selection(state, eligible, work, audit, source_name, population) 
         disabled=not cohort_ids,
     ):
         state["manual_ids"] = set(cohort_ids)
+        state["_grid_nonce"] = state.get("_grid_nonce", 0) + 1
         state["_pe_audit"] = pe_selection_audit(pe_table, state["pe_sel_keys"])
         state["pe_sel_keys"] = state.get("pe_sel_keys") or set()
         audit.log("pe_selection_applied", population=population,
@@ -830,6 +834,38 @@ def _render_pe_selection(state, eligible, work, audit, source_name, population) 
                   selected_records=len(cohort_ids), file=source_name)
         _persist_manual_draft(state, audit, source_name, population)
         st.rerun()
+
+
+def _render_manual_grid_fallback(state, eligible, manual_ids, audit,
+                                 source_name, population) -> None:
+    """Paginated checkbox grid used only when st_aggrid is unavailable."""
+    total_pages = max(1, (len(eligible) + MANUAL_PAGE_SIZE - 1) // MANUAL_PAGE_SIZE)
+    page = st.number_input(
+        "Page", min_value=1, max_value=total_pages,
+        value=min(state.get("manual_page", 0) + 1, total_pages),
+        key="rdqa_manual_page",
+    ) - 1
+    state["manual_page"] = page
+    page_df = eligible.iloc[page * MANUAL_PAGE_SIZE:(page + 1) * MANUAL_PAGE_SIZE]
+    demo = state.get("demo_cols") or demographic_columns(eligible)
+    view_cols = [RECORD_ID_COL] + [c for c in demo if c in page_df.columns]
+    view_cols += [c for c in [EDUCATOR_COL] if c not in view_cols]
+    display = page_df[view_cols].copy()
+    display["_sel"] = display[RECORD_ID_COL].isin(manual_ids)
+    edited = st.data_editor(
+        display,
+        column_config={"_sel": st.column_config.CheckboxColumn("Select", default=False)},
+        disabled=[c for c in display.columns if c != "_sel"],
+        hide_index=True, use_container_width=True,
+        key=f"rdqa_manual_editor_{page}",
+    )
+    if RECORD_ID_COL in edited.columns:
+        new_sel = set(edited.loc[edited["_sel"] == True, RECORD_ID_COL])  # noqa: E712
+        off_page = manual_ids - set(display[RECORD_ID_COL])
+        manual_ids.clear()
+        manual_ids.update(off_page | new_sel)
+        state["manual_ids"] = manual_ids
+        _persist_manual_draft(state, audit, source_name, population)
 
 
 def _render_manual_selection(state, eligible, work, audit, source_name, population) -> None:
@@ -852,88 +888,78 @@ def _render_manual_selection(state, eligible, work, audit, source_name, populati
         f"(eligible {len(eligible):,}). Current manual selection: **{len(manual_ids):,}**."
     )
 
-    # Filters on demographic columns — widget session state persists selections.
-    demo = state["demo_cols"] or demographic_columns(eligible)
-    active_masks = []
-    for col in demo:
-        if col not in eligible.columns:
-            continue
-        series = eligible[col]
-        nunique = series.nunique(dropna=True)
-        key = f"rdqa_f_{col}"
-        if nunique <= 60:
-            vals = sorted(series.dropna().astype(str).unique().tolist())
-            chosen = st.multiselect(f"{col}", options=vals, key=key)
-            if chosen:
-                wanted = set(chosen)
-                active_masks.append(
-                    series.astype("string").str.strip().isin(wanted).fillna(False)
-                )
-        else:
-            txt = st.text_input(f"{col} (contains)", key=key)
-            if txt:
-                active_masks.append(series.astype("string").str.contains(txt, case=False, na=False))
-
-    filtered = eligible
-    for m in active_masks:
-        filtered = filtered[m]
-
-    # Search
-    search = st.text_input("Search selected columns", key="rdqa_manual_search")
-    if search:
-        mask = pd.Series(False, index=filtered.index)
-        for col in demo:
-            if col in filtered.columns:
-                mask |= filtered[col].astype("string").str.contains(search, case=False, na=False)
-        filtered = filtered[mask]
-
-    # Pagination
-    total_pages = max(1, (len(filtered) + MANUAL_PAGE_SIZE - 1) // MANUAL_PAGE_SIZE)
-    page = st.number_input(
-        "Page", min_value=1, max_value=total_pages,
-        value=min(state["manual_page"] + 1, total_pages),
-        key="rdqa_manual_page",
-    ) - 1
-    state["manual_page"] = page
-    page_df = filtered.iloc[page * MANUAL_PAGE_SIZE:(page + 1) * MANUAL_PAGE_SIZE]
-
-    view_cols = [c for c in demo if c in page_df.columns]
-    if RECORD_ID_COL in page_df.columns:
-        view_cols = [RECORD_ID_COL] + view_cols
-    view_cols += [c for c in [EDUCATOR_COL] if c not in view_cols]
-
-    display = page_df[view_cols].copy()
-    if RECORD_ID_COL in display.columns:
-        display["_sel"] = display[RECORD_ID_COL].isin(manual_ids)
-    else:
-        display["_sel"] = False
-    edited = st.data_editor(
-        display,
-        column_config={"_sel": st.column_config.CheckboxColumn("Select", default=False)},
-        disabled=[c for c in display.columns if c != "_sel"],
-        hide_index=True,
-        use_container_width=True,
-        key=f"rdqa_manual_editor_{page}",
+    # Excel-like AG Grid — the full eligible register with per-column
+    # filters, multi-sort, search, checkbox selection and pagination.
+    # manual_ids (stable _rdqa_record_id values) stays authoritative and
+    # persists across filters, sorts, pages and reruns.
+    from ui import rdqa_grid as _grid
+    from ui.rdqa_grid import (
+        aggrid_available,
+        grid_display_frame,
+        preselected_rows,
+        selected_ids_from_response,
     )
-    if RECORD_ID_COL in edited.columns:
-        new_sel = set(edited.loc[edited["_sel"] == True, RECORD_ID_COL])  # noqa: E712
-        # Sync: keep selections off-page, update on-page.
-        off_page = manual_ids - set(display[RECORD_ID_COL])
+    AgGrid_ = _grid.AgGrid
+    GridUpdateMode_ = _grid.GridUpdateMode
+    DataReturnMode_ = _grid.DataReturnMode
+
+    sub_col_name = resolve_column(work, "sub_county")
+    sel_df = eligible[eligible[RECORD_ID_COL].isin(manual_ids)]
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Eligible records", f"{len(eligible):,}")
+    m2.metric("Selected records", f"{len(manual_ids):,}")
+    m3.metric("Selected PEs", f"{sel_df[EDUCATOR_COL].nunique():,}")
+    m4.metric(
+        "Subcounties covered",
+        f"{sel_df[sub_col_name].nunique():,}"
+        if sub_col_name and sub_col_name in sel_df.columns else "—",
+    )
+
+    grid_df = grid_display_frame(eligible)
+    if aggrid_available():
+        grid_options = _grid.build_grid_options(
+            grid_df, preselected=preselected_rows(manual_ids)
+        )
+        response = AgGrid_(
+            grid_df,
+            gridOptions=grid_options,
+            height=560,
+            update_mode=GridUpdateMode_.SELECTION_CHANGED,
+            data_return_mode=DataReturnMode_.FILTERED_AND_SORTED,
+            key=f"rdqa_eligible_grid_{state.get('_grid_nonce', 0)}",
+            show_search=True,
+            show_download_button=False,
+        )
+        new_ids = selected_ids_from_response(response)
+        if new_ids is not None and new_ids != manual_ids:
+            manual_ids.clear()
+            manual_ids.update(new_ids)
+            state["manual_ids"] = manual_ids
+            prev_count = state.get("_manual_last_count")
+            if prev_count is not None and prev_count != len(manual_ids):
+                audit.log("manual_selection_changed", population=population,
+                          selected=len(manual_ids),
+                          delta=len(manual_ids) - prev_count, file=source_name)
+            state["_manual_last_count"] = len(manual_ids)
+            _persist_manual_draft(state, audit, source_name, population)
+    else:
+        st.warning(
+            "AG Grid component unavailable — falling back to paginated view. "
+            "Install `streamlit-aggrid` for the full spreadsheet experience."
+        )
+        _render_manual_grid_fallback(state, eligible, manual_ids, audit,
+                                     source_name, population)
+
+    if st.button("Clear all selections", key="rdqa_clear_sel"):
         manual_ids.clear()
-        manual_ids.update(off_page | new_sel)
         state["manual_ids"] = manual_ids
-        # Audit selection-size changes (record-level select/deselect events are
-        # logged in aggregate to avoid PII in the audit trail).
-        prev_count = state.get("_manual_last_count")
-        if prev_count is not None and prev_count != len(manual_ids):
-            audit.log("manual_selection_changed", population=population,
-                      selected=len(manual_ids), delta=len(manual_ids) - prev_count,
-                      file=source_name)
-        state["_manual_last_count"] = len(manual_ids)
+        state["_grid_nonce"] = state.get("_grid_nonce", 0) + 1
+        audit.log("manual_selection_cleared", population=population,
+                  file=source_name)
         _persist_manual_draft(state, audit, source_name, population)
+        st.rerun()
 
     # Per-educator selection counts
-    sel_df = eligible[eligible[RECORD_ID_COL].isin(manual_ids)]
     if not sel_df.empty:
         counts = sel_df[EDUCATOR_COL].value_counts().rename("Selected").reset_index()
         counts.columns = ["Peer Educator", "Selected"]
