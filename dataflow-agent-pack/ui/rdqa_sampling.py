@@ -1245,25 +1245,29 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
             st.caption("Rows marked Peer Educator = GRAND TOTAL are population-level "
                        "counts recomputed at full-frame grain (not sums of educator rows).")
 
-        # Pivot: Peer Educator rows x (Quarter, Indicator) verification-rate
-        # columns, with TOTAL row/column margins.
+        # Pivot: Peer Educator rows x (Quarter, Indicator) — count of
+        # sampled peers reached (Verified), with TOTAL margins.
         try:
             piv_src = df[df["Peer Educator"] != "(all)"].copy()
             if not piv_src.empty:
-                piv_src["_vr"] = pd.to_numeric(
-                    piv_src["Verification Rate"], errors="coerce"
-                )
+                piv_src["_reach"] = pd.to_numeric(
+                    piv_src["Verified"], errors="coerce"
+                ).fillna(0)
                 piv = piv_src.pivot_table(
                     index="Peer Educator",
                     columns=["Quarter", "Indicator"],
-                    values="_vr",
-                    aggfunc="first",
+                    values="_reach",
+                    aggfunc="sum",
                     margins=True,
                     margins_name="TOTAL",
+                ).fillna(0).astype(int)
+                st.subheader("Indicator reach — sampled peers per educator")
+                st.caption(
+                    "Count of sampled peers flagged for each service, "
+                    "by peer educator and quarter."
                 )
-                st.subheader("Verification rate by Peer Educator")
                 st.dataframe(
-                    piv.style.format("{:.1%}"),
+                    piv,
                     use_container_width=True,
                 )
         except Exception:
