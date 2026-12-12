@@ -251,3 +251,58 @@ def write_rdqa_workbook(
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out)
     return out
+
+
+def original_dataset_columns(df: pd.DataFrame) -> list[str]:
+    """Columns of the source register — excludes RDQA helper columns
+    (any column starting with '_'), preserving original order."""
+    return [str(c) for c in df.columns if not str(c).startswith("_")]
+
+
+def write_sampled_dataset(
+    path: str | Path,
+    source_df: pd.DataFrame,
+    selected_record_ids: set[str] | list[str],
+    record_id_col: str = "_rdqa_record_id",
+) -> Path:
+    """Output B — sampled dataset with ONLY original source columns.
+
+    Selects the approved rows by internal record identity and writes every
+    original column in original order. No system-generated columns, no
+    renamed columns, no value changes beyond spreadsheet-safe sanitization.
+    """
+    ids = set(map(str, selected_record_ids))
+    mask = source_df[record_id_col].astype(str).isin(ids)
+    out_df = source_df.loc[mask, original_dataset_columns(source_df)].copy()
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Sampled Dataset"
+    _write_frame(ws, out_df, title=None)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out)
+    return out
+
+
+def write_pe_summary_workbook(
+    path: str | Path,
+    pe_table: pd.DataFrame,
+    subcounty_table: pd.DataFrame | None = None,
+) -> Path:
+    """Output A — Peer Educator sampling summary (separate artifact).
+
+    Sheet 1: PE-level table (subcounty, PE, peers, rank, boundary, status).
+    Sheet 2 (optional): subcounty rollup.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "PE Sampling Summary"
+    _write_frame(ws, pe_table, title=None)
+    if subcounty_table is not None and len(subcounty_table):
+        ws2 = wb.create_sheet("Subcounty Summary")
+        _write_frame(ws2, subcounty_table, title=None)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out)
+    return out

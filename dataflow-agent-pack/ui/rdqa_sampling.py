@@ -22,13 +22,24 @@ import pandas as pd
 import streamlit as st
 
 from rdqa.audit import RdqaAuditLogger
-from rdqa.export import write_rdqa_workbook
-from rdqa.fields import demographic_columns, resolve_columns
+from rdqa.export import (
+    write_pe_summary_workbook,
+    write_rdqa_workbook,
+    write_sampled_dataset,
+)
+from rdqa.fields import demographic_columns, resolve_column, resolve_columns
 from rdqa.indicators import (
     INDICATOR_REGISTRY,
     available_indicators,
     compute_indicator_results,
     results_to_frame,
+)
+from rdqa.pe_selection import (
+    pe_distribution,
+    pe_selection_audit,
+    proposed_pe_keys,
+    selected_pe_record_ids,
+    subcounty_summary,
 )
 from rdqa.persistence import (
     clear_manual_draft,
@@ -734,9 +745,99 @@ def _render_sample_review(state, eligible, work, audit, source_name, population)
         st.rerun()
 
 
+def _render_pe_selection(state, eligible, work, audit, source_name, population) -> None:
+    """Peer-Educator-level selection within subcounties.
+
+    Analyses PE distribution per subcounty, proposes highest/lowest-volume
+    PEs (ties disclosed), and lets the user adjust the PE set. Applying a PE
+    selection replaces the manual record picks with that PE cohort; the
+    record-level grid below can then refine individual records.
+    """
+    sub_col = resolve_column(work, "sub_county")
+    cache_key = f"pe_table_{id(eligible)}"
+    if state.get("_pe_cache_key") != cache_key or "pe_table" not in state:
+        state["pe_table"] = pe_distribution(eligible, sub_col)
+        state["_pe_cache_key"] = cache_key
+    pe_table = state["pe_table"]
+
+    st.subheader("Peer Educator selection by subcounty")
+    st.caption(
+        "PEs are ranked by eligible peer count within each subcounty. "
+        "Highest- and lowest-volume educators are proposed; ties are shown "
+        "and never silently broken."
+    )
+
+    # Filters on the PE table
+    c1, c2, c3 = st.columns(3)
+    subs = sorted(pe_table["Subcounty"].unique().tolist())
+    f_subs = c1.multiselect("Subcounty", options=subs, key="rdqa_pe_f_sub")
+    f_search = c2.text_input("Search PE", key="rdqa_pe_f_search")
+    f_sort = c3.selectbox(
+        "Sort", options=["Subcounty", "Total peers"], key="rdqa_pe_f_sort"
+    )
+    view = pe_table
+    if f_subs:
+        view = view[view["Subcounty"].isin(f_subs)]
+    if f_search:
+        view = view[
+            view["Peer Educator"].astype(str).str.contains(f_search, case=False, na=False)
+        ]
+    view = view.sort_values(
+        [f_sort] if f_sort == "Subcounty" else ["Subcounty", "Total peers"],
+        ascending=[True] if f_sort == "Subcounty" else [True, False],
+    )
+
+    with st.expander("Subcounty summary"):
+        st.dataframe(
+            subcounty_summary(pe_table, state.get("pe_sel_keys")),
+            use_container_width=True, hide_index=True,
+        )
+    st.dataframe(view, use_container_width=True, hide_index=True)
+
+    # PE multiselect — labels carry counts; keys are (subcounty, PE) tuples
+    all_labels = {
+        f"{r['Subcounty']} | {r['Peer Educator']} ({int(r['Total peers'])})":
+            (str(r["Subcounty"]), str(r["Peer Educator"]))
+        for _, r in pe_table.iterrows()
+    }
+    sel_labels = st.multiselect(
+        "Select Peer Educators", options=list(all_labels.keys()),
+        default=[k for k, v in all_labels.items() if v in (state.get("pe_sel_keys") or set())],
+        key="rdqa_pe_multiselect",
+    )
+    state["pe_sel_keys"] = {all_labels[x] for x in sel_labels}
+
+    b1, b2 = st.columns(2)
+    if b1.button("Propose highest/lowest PEs", key="rdqa_pe_propose"):
+        state["pe_sel_keys"] = proposed_pe_keys(pe_table)
+        st.rerun()
+    cohort_ids = selected_pe_record_ids(
+        eligible, state["pe_sel_keys"], sub_col
+    ) if state["pe_sel_keys"] else set()
+    st.caption(
+        f"Selected PEs: **{len(state['pe_sel_keys'])}** → "
+        f"**{len(cohort_ids):,}** eligible peer records."
+    )
+    if b2.button(
+        "Apply PE selection as sample", type="primary", key="rdqa_pe_apply",
+        disabled=not cohort_ids,
+    ):
+        state["manual_ids"] = set(cohort_ids)
+        state["_pe_audit"] = pe_selection_audit(pe_table, state["pe_sel_keys"])
+        state["pe_sel_keys"] = state.get("pe_sel_keys") or set()
+        audit.log("pe_selection_applied", population=population,
+                  selected_pes=len(state["pe_sel_keys"]),
+                  selected_records=len(cohort_ids), file=source_name)
+        _persist_manual_draft(state, audit, source_name, population)
+        st.rerun()
+
+
 def _render_manual_selection(state, eligible, work, audit, source_name, population) -> None:
     st.header("4. Manual sample selection")
     manual_ids: set[str] = state["manual_ids"]
+
+    _render_pe_selection(state, eligible, work, audit, source_name, population)
+    st.divider()
 
     # Sizing reference
     domains = sampling_domains(population, eligible, resolve_columns(work, ["region"])["region"])
@@ -1080,6 +1181,54 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
                 file_path=export_path,
                 file_name=Path(export_path).name,
                 key="rdqa_download",
+            )
+
+        # Output A — PE sampling summary (separate artifact)
+        pe_out = state.get("rdqa_pe_summary_path")
+        if not (pe_out and Path(pe_out).is_file()):
+            try:
+                pe_tbl = state.get("pe_table") or pe_distribution(
+                    state["eligible"], resolve_column(state["work"], "sub_county")
+                )
+                sel_keys = state.get("pe_sel_keys") or proposed_pe_keys(pe_tbl)
+                pe_out = str(
+                    AUDIT_LOG.parent.parent
+                    / f"rdqa_pe_summary_{locked.version_id}.xlsx"
+                )
+                write_pe_summary_workbook(
+                    pe_out, pe_tbl, subcounty_summary(pe_tbl, sel_keys)
+                )
+                state["rdqa_pe_summary_path"] = pe_out
+            except Exception:
+                pe_out = None
+        if pe_out and Path(pe_out).is_file():
+            render_deferred_download_button(
+                label="Download PE sampling summary",
+                file_path=pe_out,
+                file_name=Path(pe_out).name,
+                key="rdqa_pe_summary_download",
+            )
+
+        # Output B — sampled dataset, original columns only
+        ds_out = state.get("rdqa_dataset_path")
+        if not (ds_out and Path(ds_out).is_file()):
+            try:
+                ds_out = str(
+                    AUDIT_LOG.parent.parent
+                    / f"rdqa_sampled_dataset_{locked.version_id}.xlsx"
+                )
+                write_sampled_dataset(
+                    ds_out, state["work"], locked.selected_ids
+                )
+                state["rdqa_dataset_path"] = ds_out
+            except Exception:
+                ds_out = None
+        if ds_out and Path(ds_out).is_file():
+            render_deferred_download_button(
+                label="Download sampled dataset (original columns)",
+                file_path=ds_out,
+                file_name=Path(ds_out).name,
+                key="rdqa_dataset_download",
             )
 
 
