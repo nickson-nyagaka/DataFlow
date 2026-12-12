@@ -69,6 +69,7 @@ if active_module is None:
                 ("🏥 Kenya Red Cross Society", "red"),
                 ("👥 Key Populations (KP)", "green"),
                 ("🌸 Adolescents & Young People (AYP)", "charcoal"),
+                ("🧪 RDQA Sampling & Verification", "green"),
                 ("🔒 Localhost / 100% Offline", "red"),
             ],
         ),
@@ -79,7 +80,7 @@ if active_module is None:
         st.subheader("Select Program Module to Launch")
         st.caption("Choose population module you want to work on.")
 
-        col1, col2 = st.columns(2)
+        col1, col2, col3 = st.columns(3)
 
         with col1:
             with card_container("card_choose_kp"):
@@ -87,7 +88,7 @@ if active_module is None:
                 st.markdown(
                     """
                     **Target Cohorts:** FSW, MSM, PWID, TG, VP.
-                    
+
                     - Full Global Fund Kenya KP register parsing.
                     - Clinical encounter validation & KPLHIV cascades.
                     - Quarterly (Q1/Q2) and Semi-Annual (SEM) reporting cycles.
@@ -105,7 +106,7 @@ if active_module is None:
                 st.markdown(
                     """
                     **Target Cohorts:** Adolescents & Young People, AGYW.
-                    
+
                     - Dual-tracker ingestion: Integrated Tracker & AYPLHIV.
                     - Defined Package, HTS, PrEP, and SRH service derivation.
                     - Full AGYW 3-indicator demographic disaggregated pivot.
@@ -114,6 +115,24 @@ if active_module is None:
                 )
                 if st.button("Launch AYP / AGYW Module ➡️", type="primary", use_container_width=True, key="btn_launch_ayp"):
                     st.session_state["active_module"] = "AYP"
+                    st.rerun()
+
+        with col3:
+            with card_container("card_choose_rdqa"):
+                st.markdown("### 🧪 RDQA Sampling")
+                st.markdown(
+                    """
+                    **Programme Verification & Rapid Data Quality Assessment.**
+
+                    - Independent typology-first workflow (FSW, MSM, PWID, TG, FFX, Truckers).
+                    - Stratified sampling by Peer Educator with reproducible seeds.
+                    - Manual selection, locked sample versions & integrity checks.
+                    - Quarterly indicator verification (HTS, HE, STI, CD, TB, NSP, PrEP).
+                    - Excel export in the approved RDQA template format.
+                    """
+                )
+                if st.button("Launch RDQA Sampling ➡️", type="primary", use_container_width=True, key="btn_launch_rdqa"):
+                    st.session_state["active_module"] = "RDQA"
                     st.rerun()
 
     with section_container("sec_gateway_powerbi"):
@@ -140,6 +159,9 @@ elif active_module == "KP":
             st.Page("ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
             st.Page("ui/analytics.py", title="Analytics", icon=":material/analytics:"),
             st.Page("ui/exports.py", title="Export Reports", icon=":material/download:"),
+        ],
+        "RDQA": [
+            st.Page("ui/rdqa_sampling.py", title="RDQA Sampling", icon=":material/fact_check:"),
         ],
         "Reporting": [
             st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
@@ -286,7 +308,96 @@ elif active_module == "KP":
     pg.run()
 
 # -----------------------------------------------------------------------------
-# 3. ACTIVE MODULE: ADOLESCENTS & YOUNG PEOPLE (AYP / AGYW)
+# 3. ACTIVE MODULE: RDQA SAMPLING & VERIFICATION (independent workflow)
+# -----------------------------------------------------------------------------
+elif active_module == "RDQA":
+    from ui.session import init_session_state, reset_session
+
+    init_session_state()
+
+    pages = {
+        "RDQA": [
+            st.Page("ui/rdqa_sampling.py", title="RDQA Sampling", icon=":material/fact_check:", default=True),
+        ],
+        "System": [
+            st.Page("ui/configuration.py", title="Configuration", icon=":material/settings:"),
+            st.Page("ui/about.py", title="About", icon=":material/info:"),
+        ],
+    }
+
+    with st.sidebar:
+        st.markdown("### 🧪 DATAFLOW — RDQA")
+        st.caption("Rapid Data Quality Assessment — Sampling & Indicator Verification\n\n**Kenya Red Cross Society**")
+
+        # Theme toggle
+        is_dark = (st.session_state.get("theme_mode", "light") == "dark")
+        toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
+        if st.button(toggle_label, use_container_width=True, key="rdqa_launcher_theme_toggle"):
+            st.session_state["theme_mode"] = "light" if is_dark else "dark"
+            st.rerun()
+
+        st.divider()
+
+        # Independent RDQA workflow entry — always accessible
+        st.markdown("#### 🧪 RDQA Sampling")
+        st.caption("Generate, review and manage programme-specific RDQA samples and verification indicators.")
+        if st.button("Open RDQA Sampling", type="primary", use_container_width=True,
+                     key="rdqa_sidebar_open"):
+            st.switch_page("ui/rdqa_sampling.py")
+
+        st.divider()
+
+        # Switch Module Control with Confirmation
+        st.markdown("#### 🔀 Active Module: **RDQA**")
+        if st.session_state.get("rdqa_confirm_switch_module"):
+            st.warning("Switching modules will clear unsaved RDQA working state.", icon="⚠️")
+            c_yes, c_no = st.columns(2)
+            with c_yes:
+                if st.button("Confirm", type="primary", use_container_width=True, key="rdqa_btn_confirm_switch"):
+                    reset_session()
+                    st.session_state["active_module"] = None
+                    st.session_state["rdqa_confirm_switch_module"] = False
+                    st.rerun()
+            with c_no:
+                if st.button("Cancel", use_container_width=True, key="rdqa_btn_cancel_switch"):
+                    st.session_state["rdqa_confirm_switch_module"] = False
+                    st.rerun()
+        else:
+            if st.button("Switch Module 🔀", use_container_width=True, key="rdqa_btn_switch_module"):
+                st.session_state["rdqa_confirm_switch_module"] = True
+                st.rerun()
+
+        st.divider()
+
+        # RDQA session summary (namespaced state only — no Reporting deps)
+        rdqa_state = st.session_state.get("rdqa") or {}
+        rdqa_ds = st.session_state.get("rdqa_dataset") or {}
+        locked = rdqa_state.get("locked")
+        if rdqa_ds.get("typology") or locked is not None:
+            st.markdown("**RDQA Session:**")
+            if rdqa_ds.get("typology"):
+                st.markdown(f"**Typology:** `{rdqa_ds['typology']}`")
+            if rdqa_ds.get("file_name"):
+                st.markdown(f"**File:** `{str(rdqa_ds['file_name'])[:18]}...`")
+            if locked is not None:
+                st.markdown(f"**Locked sample:** `{locked.version_id}`")
+        else:
+            st.info("**RDQA READY**\n\nSelect a typology and upload a register to begin.", icon="ℹ️")
+
+        st.divider()
+        from ui.powerbi_widgets import render_sidebar_powerbi_launcher
+
+        render_sidebar_powerbi_launcher("rdqa")
+
+        if st.button("🔄 New Session", use_container_width=True, key="rdqa_new_ses_btn"):
+            reset_session()
+            st.rerun()
+
+    pg = st.navigation(pages)
+    pg.run()
+
+# -----------------------------------------------------------------------------
+# 4. ACTIVE MODULE: ADOLESCENTS & YOUNG PEOPLE (AYP / AGYW)
 # -----------------------------------------------------------------------------
 elif active_module == "AYP":
     from AYP.ui.session import (

@@ -106,6 +106,29 @@ class TestRdqaPageRender:
         rules_block = src[src.index("workflow_page_rules"):]
         assert '("RDQA Sampling", "rdqa")' not in rules_block
 
+    def test_launcher_offers_rdqa_module(self):
+        """launcher.py root page shows an RDQA launch card above Reporting nav."""
+        launcher = PROJECT_ROOT / "launcher.py"
+        at = AppTest.from_file(str(launcher), default_timeout=60)
+        at.run()
+        assert not at.exception
+        assert any("RDQA" in b.label for b in at.button)
+
+    def test_launcher_rdqa_module_renders_typologies(self):
+        """Launching the RDQA module shows typology selection, no exceptions."""
+        launcher = PROJECT_ROOT / "launcher.py"
+        at = AppTest.from_file(str(launcher), default_timeout=60)
+        at.run()
+        btn = next(b for b in at.button if "RDQA" in b.label)
+        btn.click()
+        at.run()
+        assert not at.exception
+        assert at.session_state.get("active_module") == "RDQA"
+        keys = {b.key for b in at.button}
+        for t in ("rdqa_typ_FSW", "rdqa_typ_MSM", "rdqa_typ_PWID",
+                  "rdqa_typ_TG", "rdqa_typ_FFX", "rdqa_typ_TRUCKERS"):
+            assert t in keys
+
     def test_app_bootstrap_still_clean(self):
         """app.py navigation render unaffected by the new page entry."""
         at = AppTest.from_file(APP_PY, default_timeout=30)
