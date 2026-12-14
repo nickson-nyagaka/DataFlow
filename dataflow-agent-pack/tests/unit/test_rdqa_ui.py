@@ -35,7 +35,9 @@ class TestRdqaRegistration:
         assert can_access_page("RDQA Sampling", WorkflowStage.PROCESSED) is True
 
     def test_app_navigation_includes_rdqa(self):
-        src = Path(APP_PY).read_text(encoding="utf-8")
+        app_src = Path(APP_PY).read_text(encoding="utf-8")
+        assert "launcher.py" in app_src
+        src = (PROJECT_ROOT / "launcher.py").read_text(encoding="utf-8")
         assert "RDQA Sampling" in src
         assert "ui/rdqa_sampling.py" in src
 
@@ -100,8 +102,8 @@ class TestRdqaPageRender:
         assert src.count('st.session_state["rdqa') >= 2
 
     def test_rdqa_nav_section_above_reporting(self):
-        """app.py declares an RDQA nav section before the Reporting section."""
-        src = Path(APP_PY).read_text(encoding="utf-8")
+        """launcher.py (and app.py via delegation) declares an RDQA nav section before Reporting."""
+        src = (PROJECT_ROOT / "launcher.py").read_text(encoding="utf-8")
         assert '"RDQA"' in src
         assert src.index('"RDQA"') < src.index('"Reporting"')
         assert "RDQA Sampling" in src
@@ -109,7 +111,7 @@ class TestRdqaPageRender:
 
     def test_rdqa_ungated_in_workflow_rules(self):
         """RDQA Sampling must not be workflow-stage gated or CSS-locked."""
-        src = Path(APP_PY).read_text(encoding="utf-8")
+        src = (PROJECT_ROOT / "launcher.py").read_text(encoding="utf-8")
         rules_block = src[src.index("workflow_page_rules"):]
         assert '("RDQA Sampling", "rdqa")' not in rules_block
 
