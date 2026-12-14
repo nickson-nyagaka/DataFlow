@@ -357,6 +357,126 @@ def generate_sample_from_work(
     return sample_df, version, report
 
 
+def generate_pe_cluster_sample_from_work(
+    work: pd.DataFrame,
+    population: str,
+    seed: int,
+    filters: dict[str, list[str]] | None = None,
+    source_file_name: str = "",
+    prep_report: dict[str, Any] | None = None,
+) -> tuple[pd.DataFrame, SampleVersion, dict[str, Any]]:
+    """Generate a sample using sample-size-driven complete-cohort PE selection.
+
+    Respects population rules and PWID regional domains: within each domain
+    the fewest practical complete PE cohorts (keyed by ``(Subcounty, PE Name)``)
+    are selected from highest eligible unique-UIC volume downward until the
+    domain's required sample size is met or exceeded.
+    """
+    from rdqa.pe_selection import pe_display_name_column, sample_peer_educators
+
+    pop = population.strip().upper()
+    if prep_report is None:
+        excl = (
+            work["_rdqa_exclusion_reason"].value_counts().to_dict()
+            if "_rdqa_exclusion_reason" in work.columns else {}
+        )
+        prep_report = {"exclusions": {k: int(v) for k, v in excl.items() if k}}
+
+    resolved = resolve_columns(work, ["record_id", "sub_county"])
+    uic_col = resolved["record_id"]
+    sub_col = resolved["sub_county"]
+    name_col = pe_display_name_column(work)
+
+    eligible, applied = apply_population_and_filters(work, pop, filters)
+    n_elig = len(eligible)
+
+    # Approved PE-cluster sizing rule (KP, VP, PWID, AGYW):
+    # minimum 384 (100% census if N <= 384); when N > 384 target >= 384 and < 10%.
+    required_n = min(n_elig, 384)
+    max_n = max(required_n, int(0.10 * n_elig))
+    rule_text = (
+        "100% verification (census)" if n_elig <= 384
+        else "Minimum 384 (target < 10% of cohort, all subcounties)"
+    )
+
+    sizing_results: list[dict[str, Any]] = [{
+        "group": "ALL",
+        "region_group": None,
+        "eligible": n_elig,
+        "required_n": required_n,
+        "rule_kind": "census" if n_elig <= 384 else "pct_min",
+        "rule_text": rule_text,
+        "notes": [],
+        "domain_note": "",
+    }]
+    notes: list[str] = []
+
+    tbl, ids, _ = sample_peer_educators(
+        eligible, sub_col, name_col, required_n,
+        seed=seed, uic_col=uic_col, max_n=max_n,
+    )
+    all_selected_ids = sorted(set(ids))
+    id_set = set(all_selected_ids)
+    sel_tbl = tbl[tbl["selected"]].copy()
+    allocation_report: dict[str, dict[str, int]] = {
+        "ALL": {
+            f"{r['Subcounty']} | {r['Peer Educator']}": int(r["peers"])
+            for _, r in sel_tbl.iterrows()
+        }
+    }
+    sample_df = eligible[eligible[RECORD_ID_COL].isin(id_set)].copy()
+    sample_df[SAMPLE_STATUS_COL] = "selected"
+    pe_table = sel_tbl.reset_index(drop=True)
+
+    frame_ids = sorted(eligible[RECORD_ID_COL].tolist())
+    frame_hash = _hash_frame_ids(frame_ids)
+    config_hash = _hash_config({
+        "population": pop, "seed": int(seed), "filters": filters or {},
+        "strata": "pe_cluster_subcounty", "algo": "pe-cluster-v3",
+    })
+
+    version = SampleVersion(
+        version_id="",
+        population=pop,
+        method="auto",
+        status="draft",
+        created_at=_now_iso(),
+        confirmed_at=None,
+        seed=int(seed),
+        algorithm_version="pe-cluster-v3",
+        frame_hash=frame_hash,
+        config_hash=config_hash,
+        eligible_count=n_elig,
+        required_n=required_n,
+        actual_n=len(sample_df),
+        selected_ids=all_selected_ids,
+        allocation=allocation_report,
+        exclusions={
+            **prep_report["exclusions"],
+            "rows_not_in_population": applied["rows_not_in_population"],
+            "rows_excluded_prior": applied["rows_excluded_prior"],
+        },
+        sizing_results=sizing_results,
+        population_info=applied.get("population_info", {}),
+        source_file_name=source_file_name,
+        notes=notes,
+    )
+
+    report = {
+        "prepare": prep_report,
+        "applied": applied,
+        "domains": [{"group": "ALL", "mask": pd.Series(True, index=eligible.index),
+                     "region_group": None, "note": ""}],
+        "sizing_results": sizing_results,
+        "allocation": allocation_report,
+        "pe_table": pe_table,
+        "notes": notes,
+        "eligible_count": n_elig,
+        "frame_hash": frame_hash,
+    }
+    return sample_df, version, report
+
+
 def confirm_version(version: SampleVersion, existing: list[SampleVersion]) -> SampleVersion:
     """Return a locked copy of a draft version with confirmation metadata."""
     from rdqa.persistence import sample_hash

@@ -30,6 +30,7 @@ def run_analytics(
     population: str = "FSW",
     population_config: PopulationConfig | None = None,
     compat: CompatSwitches | None = None,
+    inplace: bool = False,
 ) -> dict[str, pd.DataFrame]:
     """Runs the analytical pipeline on cleaned Register and KPLHIV DataFrames.
 
@@ -52,7 +53,7 @@ def run_analytics(
         kplhiv_df = pd.DataFrame()
 
     # 1. Pipeline execution on Register frame
-    reg = register_df.copy()
+    reg = register_df if inplace else register_df.copy()
 
     # PrEP
     reg = compute_prep_indicators(reg, compat=compat)

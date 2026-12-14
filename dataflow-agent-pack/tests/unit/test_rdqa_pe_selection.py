@@ -195,3 +195,220 @@ def test_cluster_sampler_reproducible():
         df, "Sub County", "Peer Educator", required_n=30, seed=42
     )
     assert ids1 == ids2
+
+
+def test_cluster_sampler_covers_all_subcounties_and_meets_target():
+    """Every subcounty gets at least 1 complete PE cohort and total >= required_n."""
+    df = _cluster_frame()  # A: Alice=40, Bob=30, Cid=20, Dee=10; B: Eve=25, Fay=15
+    tbl, ids, audit = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=65, seed=1
+    )
+    sel = tbl[tbl["selected"]]
+    assert set(sel["Subcounty"]) == {"A", "B"}
+    assert len(ids) >= 65
+    assert len(ids) == int(sel["peers"].sum())
+    assert audit["subcounties_covered"] == audit["total_subcounties"] == 2
+
+
+def test_cluster_sampler_deduplicates_multi_subcounty_pe():
+    """A PE implementing in multiple subcounties is kept where peers are highest."""
+    rows = (
+        [("S1", "SharedPE", f"A{i}") for i in range(40)]
+        + [("S2", "SharedPE", f"B{i}") for i in range(10)]
+        + [("S2", "LocalPE", f"C{i}") for i in range(15)]
+    )
+    df = _frame(rows)
+    tbl, ids, _ = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=50, seed=1
+    )
+    sel = tbl[tbl["selected"]]
+    # SharedPE appears once, under S1 (40 > 10), never twice
+    shared = sel[sel["Peer Educator"] == "SharedPE"]
+    assert len(shared) == 1
+    assert shared.iloc[0]["Subcounty"] == "S1"
+    assert int(shared.iloc[0]["peers"]) == 40
+    assert set(sel["Subcounty"]) == {"S1", "S2"}
+
+
+def test_cluster_sampler_ties_seeded_reproducible_and_no_duplicates():
+    """Equal peer counts break ties reproducibly with seed; no PE selected twice."""
+    rows = []
+    for sc, pe in [("S1", "P1"), ("S1", "P2"), ("S2", "P3"), ("S2", "P4")]:
+        for j in range(50):
+            rows.append((sc, pe, f"{sc}{pe}{j}"))
+    df = _frame(rows)
+    tbl1, ids1, _ = sample_peer_educators(df, "Sub County", "Peer Educator", required_n=100, seed=11)
+    tbl2, ids2, _ = sample_peer_educators(df, "Sub County", "Peer Educator", required_n=100, seed=11)
+    assert ids1 == ids2
+    sel = tbl1[tbl1["selected"]]
+    assert len(sel) == 2
+    assert set(sel["Subcounty"]) == {"S1", "S2"}
+    assert sel["Peer Educator"].nunique() == len(sel)
+
+
+def test_cluster_sampler_small_population_selects_all():
+    """When total eligible < required_n, all complete PE cohorts are selected."""
+    df = _cluster_frame()  # total = 140
+    tbl, ids, audit = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=384, seed=1
+    )
+    assert tbl["selected"].all()
+    assert len(ids) == 140
+    assert audit["selected_pes"] == 6
+
+
+def test_cluster_sampler_single_pe():
+    rows = [("S1", "Solo", f"U{i}") for i in range(25)]
+    df = _frame(rows)
+    tbl, ids, audit = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=384, seed=1
+    )
+    assert len(tbl) == 1
+    assert bool(tbl.loc[0, "selected"]) is True
+    assert len(ids) == 25
+
+
+def test_cluster_sampler_counts_unique_uics_not_raw_rows():
+    """Unique UICs determine PE volume even if duplicate rows exist in input."""
+    rows = [("S1", "DupPE", "U1")] * 10 + [("S1", "RealPE", f"R{i}") for i in range(5)]
+    df = pd.DataFrame([
+        {"Sub County": sc, "Peer Educator": pe, "kp_vp_unique_identifier_code": uic,
+         "_rdqa_record_id": f"ID_{i}", "_rdqa_educator": pe}
+        for i, (sc, pe, uic) in enumerate(rows)
+    ])
+    tbl, _, _ = sample_peer_educators(
+        df, "Sub County", "Peer Educator", required_n=5, seed=1,
+        uic_col="kp_vp_unique_identifier_code",
+    )
+    # RealPE has 5 unique UICs > DupPE's 1 unique UIC
+    sel = tbl[tbl["selected"]]
+    assert list(sel["Peer Educator"]) == ["RealPE"]
+
+
+def test_tg_dataset_pe_cluster_compliance():
+    """Validate sample-size-driven PE cluster selection on reference/Consolidated TG.xlsb."""
+    from pathlib import Path
+
+    from core.runner import run_full_pipeline
+    from rdqa.sampling import generate_pe_cluster_sample_from_work, prepare_frame
+
+    tg_path = Path(__file__).resolve().parents[2] / "reference" / "Consolidated TG.xlsb"
+    if not tg_path.is_file():
+        return
+    res = run_full_pipeline(
+        tg_path.read_bytes(), tg_path.name, population="TG",
+        period_mode="SEM", mask_identifiers=False,
+    )
+    work, prep = prepare_frame(res.cleaned_register, "TG")
+    sample_df, version, report = generate_pe_cluster_sample_from_work(
+        work, "TG", seed=42, source_file_name=tg_path.name, prep_report=prep,
+    )
+    assert version.eligible_count == 3124
+    assert version.required_n == 384
+    assert version.actual_n >= 384
+    pe_tbl = report["pe_table"]
+    assert int(pe_tbl["peers"].sum()) == version.actual_n
+    # Every selected PE contributes 100% of their eligible records (no partial cohorts)
+    # and every subcounty + PE appears at most once (case-insensitively).
+    elig = work.copy()
+    assert pe_tbl["Peer Educator"].astype(str).str.strip().str.upper().nunique() == len(pe_tbl)
+    assert pe_tbl["Subcounty"].astype(str).str.strip().str.upper().nunique() == len(pe_tbl)
+    for _, r in pe_tbl.iterrows():
+        sc, pe, peers = str(r["Subcounty"]).strip().upper(), str(r["Peer Educator"]).strip().upper(), int(r["peers"])
+        in_sample = sample_df[
+            (sample_df["Sub-County"].astype(str).str.strip().str.upper() == sc)
+            & (sample_df["Peer Educator"].astype(str).str.strip().str.upper() == pe)
+        ]
+        in_elig = elig[
+            (elig["Sub-County"].astype(str).str.strip().str.upper() == sc)
+            & (elig["Peer Educator"].astype(str).str.strip().str.upper() == pe)
+        ]
+        assert len(in_sample) == len(in_elig) == peers
+
+
+def test_pwid_dataset_subcounty_coverage_and_under_ten_percent():
+    """Validate PWID dataset covers all subcounties and stays >= 384 and < 10%."""
+    from pathlib import Path
+
+    from core.runner import run_full_pipeline
+    from rdqa.sampling import generate_pe_cluster_sample_from_work, prepare_frame
+
+    pwid_path = (
+        Path(__file__).resolve().parents[2]
+        / "reference"
+        / "PWID Register_September 2026.xlsb"
+    )
+    if not pwid_path.is_file():
+        return
+    res = run_full_pipeline(
+        pwid_path.read_bytes(), pwid_path.name, population="PWID",
+        period_mode="SEM", mask_identifiers=False,
+    )
+    work, prep = prepare_frame(res.cleaned_register, "PWID")
+    sample_df, version, report = generate_pe_cluster_sample_from_work(
+        work, "PWID", seed=42, source_file_name=pwid_path.name, prep_report=prep,
+    )
+    pe_tbl = report["pe_table"]
+    assert version.required_n == 384
+    assert 384 <= version.actual_n < int(0.10 * version.eligible_count)
+    assert pe_tbl["Peer Educator"].astype(str).str.strip().str.upper().nunique() == len(pe_tbl)
+    assert pe_tbl["Subcounty"].astype(str).str.strip().str.upper().nunique() == len(pe_tbl)
+    assert int(pe_tbl["peers"].sum()) == version.actual_n == len(sample_df)
+
+
+def test_pwid_below_384_takes_100_percent_census():
+    """PWID cohorts below 384 must select 100% of all eligible records."""
+    from rdqa.sampling import generate_pe_cluster_sample_from_work, prepare_frame
+
+    rows = []
+    # Include a PE spanning two subcounties to verify census never drops rows.
+    for i in range(150):
+        rows.append(("Sub1", "SharedPE", f"P1_{i:04d}"))
+    for i in range(50):
+        rows.append(("Sub2", "SharedPE", f"P2_{i:04d}"))
+    for i in range(100):
+        rows.append(("Sub3", "OtherPE", f"P3_{i:04d}"))
+    df = pd.DataFrame([
+        {"Sub-County": sc, "Peer Educator": pe, "kp_vp_unique_identifier_code": uic}
+        for sc, pe, uic in rows
+    ])
+    work, prep = prepare_frame(df, "PWID")
+    sample_df, version, _ = generate_pe_cluster_sample_from_work(
+        work, "PWID", seed=5, prep_report=prep
+    )
+    assert version.eligible_count == 300
+    assert version.required_n == 300
+    assert version.actual_n == 300
+    assert len(sample_df) == 300
+
+
+def test_agyw_uses_kp_pe_cluster_sampling_and_config_loads():
+    """AGYW uses the same KP sampling technique (min 384 / stops once >=384) and loads agyw.yaml."""
+    from core.config_models import load_population_config
+    from rdqa.sampling import generate_pe_cluster_sample_from_work, prepare_frame
+
+    cfg = load_population_config("AGYW")
+    assert cfg.code == "AGYW"
+    assert cfg.defined_package.require_nsp is False
+
+    rows = []
+    for s_idx in range(12):
+        for p_idx in range(3):
+            cnt = 35 + p_idx * 15  # 35, 50, 65
+            for j in range(cnt):
+                rows.append({
+                    "Sub-County": f"SC_{s_idx:02d}",
+                    "Peer Educator": f"PE_{s_idx:02d}_{p_idx}",
+                    "kp_vp_unique_identifier_code": f"AGYW_{s_idx}_{p_idx}_{j}",
+                })
+    df = pd.DataFrame(rows)  # 12 * 150 = 1800 eligible
+    work, prep = prepare_frame(df, "AGYW")
+    sample_df, version, report = generate_pe_cluster_sample_from_work(
+        work, "AGYW", seed=7, prep_report=prep
+    )
+    pe_tbl = report["pe_table"]
+    assert version.required_n == 384
+    assert 384 <= version.actual_n <= 460
+    assert pe_tbl["Subcounty"].nunique() == len(pe_tbl)
+    assert pe_tbl["Peer Educator"].nunique() == len(pe_tbl)
+    assert len(sample_df) == version.actual_n

@@ -39,7 +39,7 @@ class ReportingSpecConfig(BaseModel):
 class PopulationConfig(BaseModel):
     """Complete specification for a Key Population cohort."""
 
-    code: Literal["FSW", "MSM", "PWID", "TG", "VP"]
+    code: Literal["FSW", "MSM", "PWID", "TG", "VP", "AGYW"]
     name: str = Field(..., min_length=2)
     sheet_aliases_register: list[str] = Field(..., min_length=1)
     sheet_aliases_kplhiv: list[str] = Field(..., min_length=1)

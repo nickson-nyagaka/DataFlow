@@ -43,18 +43,8 @@ def test_column_filter_map_typed():
     fmap = _column_filter_map(_eligible())
     assert fmap["Age"] == "agNumberColumnFilter"
     assert fmap["Reg Date"] == "agDateColumnFilter"
-    # low-cardinality text -> set filter (observed values checklist)
-    assert fmap["Gender"] == "agSetColumnFilter"
-    assert fmap["Peer Educator"] == "agSetColumnFilter"
-    # high-cardinality text -> contains filter
-    big = _eligible()
-    big["UIC"] = [f"U{i}" for i in range(len(big))]
-    big = pd.concat(
-        [big.assign(UIC=[f"U{j}" for j in range(i * 3, i * 3 + 3)])
-         for i in range(200)],
-        ignore_index=True,
-    )  # 600 unique UICs > 500 threshold
-    assert _column_filter_map(big)["UIC"] == "agTextColumnFilter"
+    assert fmap["Gender"] == "agTextColumnFilter"
+    assert fmap["Peer Educator"] == "agTextColumnFilter"
 
 
 def test_grid_options_filters_selection_pagination():
@@ -63,20 +53,17 @@ def test_grid_options_filters_selection_pagination():
         c.get("field", c.get("colId")): c for c in opts["columnDefs"]
     }
     assert defs["Age"]["filter"] == "agNumberColumnFilter"
+    assert defs["Gender"]["filter"] == "agTextColumnFilter"
+    assert defs["Gender"]["floatingFilter"] is True
     assert defs[RECORD_ID_COL]["hide"] is True
     assert opts["pagination"] is True or opts.get("paginationPageSize") == 200
     sel = opts.get("rowSelection")
     assert sel in ("multiple", "multiRow") or (
         isinstance(sel, dict) and sel.get("mode") in ("multiRow", "multiple")
     )
-    # dedicated selection column, no checkboxes inside data columns
-    checked = [
-        c["field"] if "field" in c else c.get("colId")
-        for c in opts["columnDefs"] if c.get("checkboxSelection")
-    ]
-    assert checked == ["_rdqa_select"]
-    data_cols = [c for c in opts["columnDefs"] if c.get("field")]
-    assert all("checkboxSelection" not in c for c in data_cols)
+    # No checkbox selection column at all
+    assert "_rdqa_select" not in defs
+    assert all("checkboxSelection" not in c for c in opts["columnDefs"])
 
 
 def test_preselected_and_id_extraction():

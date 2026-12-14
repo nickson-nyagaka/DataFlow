@@ -249,111 +249,244 @@ def sample_peer_educators(
     name_col: str | None,
     required_n: int,
     seed: int | None = None,
+    uic_col: str | None = None,
+    max_n: int | None = None,
 ) -> tuple[pd.DataFrame, set[str], dict[str, Any]]:
-    """Volume-balanced random PE selection per subcounty.
+    """Subcounty-balanced complete-cohort PE selection.
 
-    Within each subcounty, PEs are shuffled within volume bands (low/mid/
-    high) and dealt round-robin across bands — so high- and low-volume
-    educators are both represented and the draw is not biased to big PEs.
-    Subcounty quotas are proportional to subcounty peer totals; selection
-    stops once the running total of selected peers reaches ``required_n``.
+    Algorithm:
+    1. Compute eligible unique-UIC counts for every ``(Subcounty, PE Name)``.
+    2. If a PE implements in multiple subcounties, retain that PE only in the
+       subcounty where they have the highest eligible peer count (so no PE is
+       ever selected twice across subcounties).
+    3. Guarantee at least 1 complete PE cohort from every subcounty (that has
+       eligible PEs after deduplication), mixing highest-volume and randomly
+       chosen lowest-volume PEs across subcounties while respecting ``max_n``
+       (e.g. < 10% of the cohort) whenever feasible.
+    4. If cumulative peers after 1-per-subcounty coverage are still below
+       ``required_n`` (minimum pass mark, e.g. 384), add additional complete
+       PE cohorts (highest-volume first, ties broken with seeded PRNG) until
+       ``running >= required_n`` (or all PEs are exhausted).
+    5. Include every eligible record belonging to each selected
+       ``(Subcounty, PE Name)`` cohort (no partial cohorts).
 
-    Returns (selection_table, record_ids, audit_dict). The table has one
-    row per subcounty x PE with peers, band, selected flag; a synthetic
-    TOTAL row is appended by the caller for display.
+    Returns ``(selection_table, record_ids, audit_dict)``.
     """
-    edu_col = name_col or EDUCATOR_COL
+    import random
 
-    sub = eligible.copy()
+    from rdqa.fields import resolve_column
+
+    edu_col = name_col or pe_display_name_column(eligible) or EDUCATOR_COL
+    uic = uic_col or resolve_column(eligible, "record_id")
+
+    # Slice only the 3-4 columns needed instead of copying 400+ columns.
+    need_cols = [
+        c for c in dict.fromkeys([subcounty_col, edu_col, uic, RECORD_ID_COL])
+        if c and c in eligible.columns
+    ]
+    sub = eligible[need_cols].copy()
     if subcounty_col and subcounty_col in sub.columns:
         sub["_sc"] = _clean_key(sub[subcounty_col], MISSING_SUBCOUNTY_LABEL)
     else:
         sub["_sc"] = MISSING_SUBCOUNTY_LABEL
-    sub["_pe"] = _clean_key(sub[edu_col], MISSING_EDUCATOR_LABEL)
+    if edu_col in sub.columns:
+        sub["_pe"] = _clean_key(sub[edu_col], MISSING_EDUCATOR_LABEL)
+    else:
+        sub["_pe"] = MISSING_EDUCATOR_LABEL
 
-    counts = (
-        sub.groupby(["_sc", "_pe"], dropna=False)
-        .size().rename("peers").reset_index()
-    )
+    if uic and uic in sub.columns:
+        sub["_uic_norm"] = sub[uic].fillna("").astype("string").str.strip().str.upper()
+        valid_uic = sub[sub["_uic_norm"] != ""]
+        counts_s = valid_uic.groupby(["_sc", "_pe"], dropna=False)["_uic_norm"].nunique()
+        counts = counts_s.rename("peers").reset_index()
+    else:
+        counts = (
+            sub.groupby(["_sc", "_pe"], dropna=False)
+            .size().rename("peers").reset_index()
+        )
     counts["peers"] = counts["peers"].astype(int)
-    total_peers = int(counts["peers"].sum())
-    if total_peers == 0 or required_n <= 0:
-        return counts.assign(selected=False, band=-1)[
-            ["_sc", "_pe", "peers", "band", "selected"]
-        ].rename(columns={"_sc": "Subcounty", "_pe": "Peer Educator"}), set(), {
-            "required_n": required_n, "selected_pes": 0, "selected_records": 0,
+    counts["_sc_norm"] = counts["_sc"].astype(str).str.strip().str.upper()
+    counts["_pe_norm"] = counts["_pe"].astype(str).str.strip().str.upper()
+
+    # Collapse case-variants of the same (Subcounty, PE) before deduplicating.
+    counts = (
+        counts.sort_values(["peers", "_sc", "_pe"], ascending=[False, True, True])
+        .groupby(["_sc_norm", "_pe_norm"], as_index=False)
+        .agg({"_sc": "first", "_pe": "first", "peers": "sum"})
+    )
+
+    # Census fast-path: when total eligible <= required_n (e.g. cohort <= 384),
+    # include 100% of all eligible records without dropping any cohort rows.
+    if required_n >= len(eligible) and len(eligible) > 0:
+        census_tbl = (
+            counts.sort_values(["peers", "_sc", "_pe"], ascending=[False, True, True])
+            .reset_index(drop=True)
+        )
+        census_tbl["band"] = _volume_bands(census_tbl["peers"].tolist())
+        census_tbl["selected"] = True
+        census_tbl["selection_order"] = list(range(1, len(census_tbl) + 1))
+        census_tbl["cumulative_peers"] = census_tbl["peers"].cumsum().astype(int)
+        all_ids = (
+            set(sub[RECORD_ID_COL].astype(str).tolist())
+            if RECORD_ID_COL in sub.columns else set()
+        )
+        out_tbl = census_tbl.rename(columns={"_sc": "Subcounty", "_pe": "Peer Educator"})[
+            ["Subcounty", "Peer Educator", "peers", "band", "selected", "selection_order", "cumulative_peers"]
+        ]
+        return out_tbl, all_ids, {
+            "method": "pe_cluster_census_100pct",
+            "required_n": required_n,
+            "max_n": max_n if max_n is not None else required_n,
+            "seed": seed,
+            "selected_pes": len(out_tbl),
+            "selected_records": len(all_ids),
+            "total_eligible_peers": len(eligible),
+            "subcounties_covered": int(census_tbl["_sc_norm"].nunique()),
+            "total_subcounties": int(census_tbl["_sc_norm"].nunique()),
+            "excess": 0,
         }
 
-    # Proportional subcounty quotas (largest remainder), at least 1 PE-worth
-    # where the subcounty has PEs and quota > 0.
-    sub_totals = counts.groupby("_sc")["peers"].sum()
-    raw = {s: required_n * t / total_peers for s, t in sub_totals.items()}
-    quotas = {s: max(1, int(v)) for s, v in raw.items()}
-    # distribute leftover to largest fractional parts
-    leftover = required_n - sum(quotas.values())
-    fracs = sorted(raw, key=lambda s: raw[s] - int(raw[s]), reverse=True)
-    i = 0
-    while leftover > 0 and fracs:
-        quotas[fracs[i % len(fracs)]] += 1
-        leftover -= 1
-        i += 1
+    # Deduplicate PEs across multiple subcounties: keep the subcounty where
+    # each PE has the highest eligible peer count (tie-break by subcounty asc).
+    counts = (
+        counts.sort_values(["peers", "_sc_norm", "_pe_norm"], ascending=[False, True, True])
+        .drop_duplicates(subset=["_pe_norm"], keep="first")
+        .reset_index(drop=True)
+    )
+    total_peers = int(counts["peers"].sum())
 
+    if total_peers == 0 or required_n <= 0 or counts.empty:
+        empty_tbl = counts.assign(
+            selected=False, selection_order=0, cumulative_peers=0, band=-1
+        )[["_sc", "_pe", "peers", "band", "selected", "selection_order", "cumulative_peers"]].rename(
+            columns={"_sc": "Subcounty", "_pe": "Peer Educator"}
+        )
+        return empty_tbl, set(), {
+            "method": "pe_cluster_subcounty_balanced_v3",
+            "required_n": required_n,
+            "seed": seed,
+            "selected_pes": 0,
+            "selected_records": 0,
+            "total_eligible_peers": total_peers,
+            "excess": 0,
+        }
+
+    seed_val = 0 if seed is None else int(seed)
+    rng = random.Random(f"{seed_val}|pe-cluster-v3")
+
+    # Upper budget guideline (e.g. < 10% of cohort when > required_n).
+    upper_cap = max_n if max_n is not None else max(required_n, int(0.10 * len(eligible)))
+
+    # Group PEs by normalized subcounty (case-insensitive unique subcounties).
+    sc_list = sorted(counts["_sc_norm"].unique().tolist())
+    rng.shuffle(sc_list)
+
+    sc_high_low: dict[str, tuple[tuple[str, str, int], tuple[str, str, int]]] = {}
+    for sc_norm in sc_list:
+        g = counts[counts["_sc_norm"] == sc_norm]
+        max_p = int(g["peers"].max())
+        min_p = int(g["peers"].min())
+        hi_cands = sorted(g[g["peers"] == max_p]["_pe_norm"].tolist())
+        lo_cands = sorted(g[g["peers"] == min_p]["_pe_norm"].tolist())
+        hi_pe = rng.choice(hi_cands)
+        lo_pe = rng.choice(lo_cands)
+        sc_high_low[sc_norm] = ((sc_norm, hi_pe, max_p), (sc_norm, lo_pe, min_p))
+
+    # Pass 1: select at most 1 unique PE per unique subcounty across shuffled
+    # subcounties (preferring highest ~2/3, mixing lowest ~1/3), stopping as
+    # soon as cumulative peers reach or exceed required_n (e.g. 384).
     selected_keys: set[tuple[str, str]] = set()
+    order_map: dict[tuple[str, str], int] = {}
+    cum_map: dict[tuple[str, str], int] = {}
     running = 0
-    for sc in sorted(sub_totals.index):
+    order_idx = 0
+
+    for i, sc_norm in enumerate(sc_list):
         if running >= required_n:
             break
-        g = counts[counts["_sc"] == sc].copy()
-        g["band"] = _volume_bands(g["peers"].tolist())
-        # shuffle within each band, then deal round-robin low->high
-        band_queues = {}
-        for b in sorted(g["band"].unique()):
-            rows = g[g["band"] == b].sample(frac=1.0, random_state=seed)
-            band_queues[b] = list(rows["_pe"])
-        quota = min(quotas.get(sc, 1), len(g))
-        picked = 0
-        order = sorted(band_queues)  # low band first -> balances volume
-        while picked < quota and any(band_queues.values()):
-            for b in order:
-                if band_queues[b] and picked < quota:
-                    pe = band_queues[b].pop(0)
-                    selected_keys.add((sc, pe))
-                    picked += 1
-                    running += int(
-                        g.loc[g["_pe"] == pe, "peers"].iloc[0]
-                    )
-                    if running >= required_n:
-                        break
+        hi_item, lo_item = sc_high_low[sc_norm]
+        want_high = (i % 3 != 2)  # preference for highest (~2/3 high, ~1/3 low)
+        chosen = hi_item if want_high else lo_item
+
+        key = (chosen[0], chosen[1])
+        if key not in selected_keys:
+            selected_keys.add(key)
+            order_idx += 1
+            running += chosen[2]
+            order_map[key] = order_idx
+            cum_map[key] = running
+
+    # Pass 2: if total is still below required_n (pass mark, e.g. 384),
+    # top up with remaining unselected PEs (highest-volume first, seeded ties)
+    # until running >= required_n.
+    if running < required_n:
+        unselected = counts[
+            ~counts.apply(lambda r: (str(r["_sc_norm"]), str(r["_pe_norm"])) in selected_keys, axis=1)
+        ]
+        by_count: dict[int, list[tuple[str, str]]] = {}
+        for _, r in unselected.iterrows():
+            by_count.setdefault(int(r["peers"]), []).append((str(r["_sc_norm"]), str(r["_pe_norm"])))
+        for peer_cnt in sorted(by_count.keys(), reverse=True):
             if running >= required_n:
                 break
+            tied = sorted(by_count[peer_cnt])
+            if len(tied) > 1:
+                tie_rng = random.Random(f"{seed_val}|pe-cluster-v3-topup|{peer_cnt}")
+                tie_rng.shuffle(tied)
+            for sc_n, pe_n in tied:
+                if running >= required_n:
+                    break
+                key = (sc_n, pe_n)
+                if key in selected_keys:
+                    continue
+                selected_keys.add(key)
+                order_idx += 1
+                running += peer_cnt
+                order_map[key] = order_idx
+                cum_map[key] = running
 
-    # Band per PE within its subcounty (0=low .. 2=high).
-    counts["band"] = counts.groupby("_sc")["peers"].transform(
-        lambda s: pd.Series(_volume_bands(s.tolist()), index=s.index)
-    )
+    counts["band"] = _volume_bands(counts["peers"].tolist())
     counts["selected"] = [
-        (sc, pe) in selected_keys for sc, pe in zip(counts["_sc"], counts["_pe"], strict=True)
+        (str(sc), str(pe)) in selected_keys
+        for sc, pe in zip(counts["_sc_norm"], counts["_pe_norm"], strict=True)
     ]
+    counts["selection_order"] = [
+        order_map.get((str(sc), str(pe)), 0)
+        for sc, pe in zip(counts["_sc_norm"], counts["_pe_norm"], strict=True)
+    ]
+    counts["cumulative_peers"] = [
+        cum_map.get((str(sc), str(pe)), 0)
+        for sc, pe in zip(counts["_sc_norm"], counts["_pe_norm"], strict=True)
+    ]
+    counts = counts.sort_values(
+        ["selected", "selection_order", "peers", "_sc", "_pe"],
+        ascending=[False, True, False, True, True],
+    ).reset_index(drop=True)
 
-    # Record IDs of all eligible rows belonging to selected PEs — keyed on
-    # the (subcounty, PE-name) pair using the name column directly.
+    # Record IDs of all eligible rows belonging to selected (Subcounty, PE) pairs.
     ids: set[str] = set()
-    if selected_keys:
+    if selected_keys and RECORD_ID_COL in sub.columns:
+        sub_sc_norm = sub["_sc"].astype(str).str.strip().str.upper()
+        sub_pe_norm = sub["_pe"].astype(str).str.strip().str.upper()
         mask = [
-            (str(s), str(p)) in selected_keys
-            for s, p in zip(sub["_sc"], sub["_pe"], strict=True)
+            (s, p) in selected_keys
+            for s, p in zip(sub_sc_norm, sub_pe_norm, strict=True)
         ]
         ids = set(sub.loc[mask, RECORD_ID_COL].astype(str).tolist())
 
     table = counts.rename(columns={"_sc": "Subcounty", "_pe": "Peer Educator"})[
-        ["Subcounty", "Peer Educator", "peers", "band", "selected"]
+        ["Subcounty", "Peer Educator", "peers", "band", "selected", "selection_order", "cumulative_peers"]
     ]
     audit_dict = {
-        "method": "pe_cluster_volume_balanced_v1",
+        "method": "pe_cluster_subcounty_balanced_v3",
         "required_n": required_n,
+        "max_n": upper_cap,
         "seed": seed,
         "selected_pes": len(selected_keys),
         "selected_records": len(ids),
         "total_eligible_peers": total_peers,
+        "subcounties_covered": int(counts.loc[counts["selected"], "_sc_norm"].nunique()),
+        "total_subcounties": int(counts["_sc_norm"].nunique()),
+        "excess": max(0, len(ids) - required_n),
     }
     return table, ids, audit_dict

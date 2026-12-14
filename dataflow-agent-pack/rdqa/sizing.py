@@ -30,7 +30,7 @@ POPULATION_RULES: dict[str, tuple] = {
     "FFX": PCT_MIN_RULE,
     "TRUCKERS": PCT_MIN_RULE,
     "TRU": PCT_MIN_RULE,
-    "AGYW": AGYW_PCT_RULE,
+    "AGYW": PCT_MIN_RULE,
 }
 
 # Normalized region tokens that receive the percentage rule for PWID.

@@ -35,9 +35,12 @@ private_data/
 *.xls
 *.csv
 
-# Exception ONLY for synthetic unit/integration test fixtures
+# Exception ONLY for synthetic unit/integration test fixtures & blank RDQA export template
 !dataflow-agent-pack/tests/synthetic/fixtures/**/*
 !tests/synthetic/fixtures/**/*
+!dataflow-agent-pack/rdqa/templates/RDQA Template.xlsx
+!dataflow-agent-pack/rdqa/templates/KP_TEMPLATE.xlsx
+!rdqa/templates/RDQA Template.xlsx
 
 # Streamlit secrets (STRICT: Never commit)
 .streamlit/secrets.toml

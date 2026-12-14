@@ -1,0 +1,22 @@
+code: AGYW
+name: Adolescent Girls and Young Women
+header_skiprows: 2
+defined_package:
+  require_condoms: true
+  require_he_rrc: true
+  require_hts: true
+  require_nsp: false
+  require_sti: true
+  require_tb: true
+reporting:
+  include_nsp_block: false
+  sheet_name_q1: AGYW_Summary_Q1
+  sheet_name_sem: AGYW_Summary_SEM
+sheet_aliases_kplhiv:
+- KPLHIV
+- PLHIV
+sheet_aliases_register:
+- Register
+- AGYW
+- AYP
+- Tracker

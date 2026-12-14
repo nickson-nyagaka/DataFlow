@@ -44,9 +44,8 @@ def aggrid_available() -> bool:
 def _column_filter_map(df: pd.DataFrame) -> dict[str, str]:
     """Per-column AG Grid filter type inferred from dtype.
 
-    Text-like columns with a manageable number of distinct values get a
-    set filter (checkbox list of observed values, like Excel's filter
-    dropdown); high-cardinality text gets a contains-text filter.
+    Uses AG Grid Community-compatible filters (number, date, text) so
+    filtering works reliably on every column without Enterprise-only modules.
     """
     out: dict[str, str] = {}
     for col in df.columns:
@@ -57,74 +56,52 @@ def _column_filter_map(df: pd.DataFrame) -> dict[str, str]:
         elif "datetime" in dt or "date" in dt:
             out[str(col)] = "agDateColumnFilter"
         else:
-            try:
-                nunique = int(series.nunique(dropna=True))
-            except Exception:
-                nunique = _SET_FILTER_MAX_UNIQUE + 1
-            out[str(col)] = (
-                "agSetColumnFilter"
-                if nunique <= _SET_FILTER_MAX_UNIQUE
-                else "agTextColumnFilter"
-            )
+            out[str(col)] = "agTextColumnFilter"
     return out
 
 
 def build_grid_options(
     df: pd.DataFrame, preselected: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
-    """Grid options: typed column filters, multi-sort, checkbox selection,
-    pagination, side bar (column visibility), search."""
+    """Grid options: Excel-like floating & column-menu filters, multi-sort,
+    click-to-select multiple rows (no checkbox column), pagination."""
     gb = GridOptionsBuilder.from_dataframe(df)
     gb.configure_selection(
         selection_mode="multiple",
-        use_checkbox=True,
-        header_checkbox=True,
-        header_checkbox_filtered_only=True,
+        use_checkbox=False,
+        header_checkbox=False,
+        rowMultiSelectWithClick=True,
         pre_selected_rows=preselected or [],
     )
     gb.configure_pagination(
         enabled=True, paginationAutoPageSize=False,
         paginationPageSize=PAGE_SIZE,
     )
-    try:
-        gb.configure_side_bar(filters_panel=True, columns_panel=True)
-    except Exception:
-        pass
     opts = gb.build()
 
-    # Typed filters per column; strip per-column checkbox flags — row
-    # selection is rendered by a dedicated pinned checkbox column instead
-    # of inside a data column.
     fmap = _column_filter_map(df)
     for col_def in opts.get("columnDefs", []):
         field = str(col_def.get("field", ""))
         col_def["filter"] = fmap.get(field, "agTextColumnFilter")
+        col_def["floatingFilter"] = True
         col_def["sortable"] = True
+        col_def["filterParams"] = {
+            "buttons": ["reset", "clear"],
+            "closeOnApply": True,
+        }
         col_def.pop("checkboxSelection", None)
         col_def.pop("headerCheckboxSelection", None)
         col_def.pop("headerCheckboxSelectionFilteredOnly", None)
         if field == RECORD_ID_COL:
             col_def["hide"] = True
             col_def["suppressColumnsToolPanel"] = True
-    # Dedicated selection column (UI chrome, not a dataset column).
-    opts["columnDefs"].insert(0, {
-        "colId": "_rdqa_select",
-        "headerName": "",
-        "width": 46,
-        "minWidth": 46,
-        "maxWidth": 46,
-        "pinned": "left",
-        "sortable": False,
-        "filter": False,
-        "resizable": False,
-        "suppressColumnsToolPanel": True,
-        "suppressMenu": True,
-        "checkboxSelection": True,
-        "headerCheckboxSelection": True,
-        "headerCheckboxSelectionFilteredOnly": True,
+    opts.setdefault("defaultColDef", {}).update({
+        "resizable": True,
+        "minWidth": 100,
+        "sortable": True,
+        "filter": True,
+        "floatingFilter": True,
     })
-    opts.setdefault("defaultColDef", {})["resizable"] = True
-    opts["defaultColDef"]["minWidth"] = 80
     return opts
 
 

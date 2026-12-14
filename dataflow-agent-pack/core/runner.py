@@ -8,10 +8,13 @@ Supports SHA-256 caching keyed by input file hash and active config hash.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
+import os
 import re
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -47,7 +50,21 @@ def safe_upload_name(file_name: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", safe).replace("..", ".")
     safe = safe.strip("._")[:120]
     return safe or "upload"
-_PIPELINE_CACHE: dict[tuple[str, str, str, str], PipelineResult] = {}
+_MAX_PIPELINE_CACHE_ENTRIES = max(1, int(os.environ.get("DATAFLOW_MAX_CACHE_ENTRIES", "1")))
+_PIPELINE_CACHE: OrderedDict[tuple[str, str, str, str], PipelineResult] = OrderedDict()
+
+
+def _store_pipeline_cache(key: tuple[str, str, str, str], result: PipelineResult) -> None:
+    """Store a pipeline result in a bounded LRU cache so old cohorts don't accumulate in RAM."""
+    if key in _PIPELINE_CACHE:
+        _PIPELINE_CACHE.move_to_end(key)
+    _PIPELINE_CACHE[key] = result
+    evicted = False
+    while len(_PIPELINE_CACHE) > _MAX_PIPELINE_CACHE_ENTRIES:
+        _PIPELINE_CACHE.popitem(last=False)
+        evicted = True
+    if evicted:
+        gc.collect()
 
 
 @dataclass
@@ -134,7 +151,7 @@ def get_cached_result(
     key = (file_hash, config_hash, population, period_mode)
     res = _PIPELINE_CACHE.get(key)
     if res:
-        # Return a copy marked cached
+        _PIPELINE_CACHE.move_to_end(key)
         res.cached = True
     return res
 
@@ -142,6 +159,7 @@ def get_cached_result(
 def clear_pipeline_cache() -> None:
     """Wipes the in-memory pipeline run cache."""
     _PIPELINE_CACHE.clear()
+    gc.collect()
 
 
 def run_full_pipeline(
@@ -235,9 +253,12 @@ def run_full_pipeline(
         pm.start_stage("cleaning", "Applying vectorized cleaning and missing geography standardization...")
         t0 = time.perf_counter()
         pm.update_progress("cleaning", 25.0, "Standardizing dates (DD/MM/YYYY) and demographics...")
-        reg_clean = clean_register_frame(reg_raw)
+        reg_clean = clean_register_frame(reg_raw, inplace=True)
+        del reg_raw
         pm.update_progress("cleaning", 65.0, "Standardizing geographic hierarchy (County, Sub-County, Ward)...", completed_op="Register cleaning completed")
-        kp_clean = clean_kplhiv_frame(kp_raw) if not kp_raw.empty else kp_raw
+        kp_clean = clean_kplhiv_frame(kp_raw, inplace=True) if not kp_raw.empty else kp_raw
+        del kp_raw
+        gc.collect()
         stage_timings["cleaning"] = round(time.perf_counter() - t0, 3)
         pm.complete_stage(
             "cleaning",
@@ -273,9 +294,12 @@ def run_full_pipeline(
         pm.start_stage("analytics", f"Calculating cascade indicators and service metrics for {population}...")
         t0 = time.perf_counter()
         pm.update_progress("analytics", 25.0, "Computing HTS testing cascade, PrEP continuum, and ART suppression...")
-        analytics_dict = run_analytics(reg_clean, kp_clean, population=population)
+        total_cohort = count_unique_client_ids(reg_clean, kind="register")
+        analytics_dict = run_analytics(reg_clean, kp_clean, population=population, inplace=True)
         reg_analyzed = analytics_dict.get("cleaned_register", reg_clean)
         kp_analyzed = analytics_dict.get("cleaned_kplhiv", kp_clean)
+        del reg_clean
+        gc.collect()
 
         # KPLHIV processing & summary
         if not kp_clean.empty:
@@ -336,7 +360,6 @@ def run_full_pipeline(
         total_duration = round(time.perf_counter() - start_total, 3)
 
         # Pre-compute Presentation Analytics (ZERO formulas in ui/)
-        total_cohort = count_unique_client_ids(reg_clean, kind="register")
         crit_count = dqa_results.severity_counts.get("Critical", 0)
         major_count = dqa_results.severity_counts.get("Major", 0)
         minor_count = dqa_results.severity_counts.get("Minor", 0)
@@ -381,9 +404,9 @@ def run_full_pipeline(
             precomputed_analytics=analytics_dict,
         )
 
-        # Cache result
+        # Cache result (bounded LRU so old uploads are released from RAM)
         cache_key = (file_hash, config_hash, population, period_mode)
-        _PIPELINE_CACHE[cache_key] = result
+        _store_pipeline_cache(cache_key, result)
 
         # Write latest run metadata (JSON in runtime/, no identifiers)
         write_run_metadata(result)
@@ -745,7 +768,7 @@ def run_consolidated_pipeline(
             consolidation_audit=audit,
             precomputed_analytics=cons_res,
         )
-        _PIPELINE_CACHE[cache_key] = result
+        _store_pipeline_cache(cache_key, result)
         write_run_metadata(result)
         return result
 

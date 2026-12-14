@@ -4,7 +4,9 @@ typed string loading (preserving leading zeros), and column alias resolution for
 
 from __future__ import annotations
 
+import gc
 import hashlib
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -197,6 +199,143 @@ def detect_sheet_name(
     )
 
 
+_DEFAULT_XLSB_STREAM_THRESHOLD_MB = 8.0
+
+
+def _should_stream_xlsb(file_path: Path) -> bool:
+    """Return True when an .xlsb file should be streamed via pyxlsb + PyArrow to cap RAM.
+
+    Calamine materializes the entire uncompressed worksheet in Rust memory before
+    returning to Python (which exceeds 1.5-2.8 GB on large FSW registers and triggers
+    OOM kills on 1 GB cloud containers). Streaming via pyxlsb keeps peak RAM ~5x lower.
+    """
+    if file_path.suffix.lower() != ".xlsb":
+        return False
+    try:
+        threshold_mb = float(os.environ.get("DATAFLOW_XLSB_STREAM_MB", _DEFAULT_XLSB_STREAM_THRESHOLD_MB))
+    except ValueError:
+        threshold_mb = _DEFAULT_XLSB_STREAM_THRESHOLD_MB
+    try:
+        return file_path.stat().st_size >= int(threshold_mb * 1024 * 1024)
+    except OSError:
+        return False
+
+
+_XLSB_NA_TOKENS = frozenset(
+    {"", "None", "NA", "N/A", "n/a", "NULL", "null", "NaN", "nan", "<NA>", "#N/A", "#NA"}
+)
+
+
+def _xlsb_cell_to_str(val: Any) -> str | None:
+    """Convert a pyxlsb cell value to string matching pandas/calamine dtype=str semantics."""
+    if val is None or val == "":
+        return None
+    if isinstance(val, str):
+        return None if val in _XLSB_NA_TOKENS else val
+    if isinstance(val, bool):
+        return "True" if val else "False"
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    return str(val)
+
+
+def _dedupe_excel_headers(raw_headers: list[str]) -> list[str]:
+    """Deduplicate header names identically to pandas.read_excel (col, col.1, col.2, ...)."""
+    counts: dict[str, int] = {}
+    out: list[str] = []
+    for name in raw_headers:
+        count = counts.get(name, 0)
+        if count == 0:
+            out.append(name)
+        else:
+            out.append(f"{name}.{count}")
+        counts[name] = count + 1
+    return out
+
+
+def _load_xlsb_streaming(
+    file_path: Path,
+    sheet_name: str,
+    skiprows: int,
+    chunk_size: int = 10_000,
+) -> tuple[pd.DataFrame, int, int]:
+    """Stream an .xlsb sheet via pyxlsb into a compact PyArrow-backed string DataFrame.
+
+    Returns (cleaned_df, rows_in, dropped_empty_rows) with 100% blank rows removed.
+    """
+    import pyarrow as pa
+    from pyxlsb import open_workbook
+
+    pa_batches: list[pa.RecordBatch] = []
+    header: list[str] | None = None
+    ncols = 0
+    buf: list[list[str | None]] = []
+    rows_in = 0
+    dropped_empty_rows = 0
+
+    with open_workbook(str(file_path)) as wb:
+        with wb.get_sheet(sheet_name) as sh:
+            for row_idx, row in enumerate(sh.rows()):
+                if row_idx < skiprows:
+                    continue
+                if header is None:
+                    raw_hdr = [
+                        (s if (s := _xlsb_cell_to_str(c.v)) is not None and s.strip() != "" else f"Unnamed: {j}")
+                        for j, c in enumerate(row)
+                    ]
+                    header = _dedupe_excel_headers(raw_hdr)
+                    ncols = len(header)
+                    continue
+
+                rows_in += 1
+                vals = [_xlsb_cell_to_str(c.v) for c in row[:ncols]]
+                if len(vals) < ncols:
+                    vals.extend([None] * (ncols - len(vals)))
+
+                # Check if row has at least one non-whitespace value
+                has_content = any(v is not None and v.strip() != "" for v in vals)
+                if not has_content:
+                    dropped_empty_rows += 1
+                    continue
+
+                buf.append(vals)
+                if len(buf) >= chunk_size:
+                    pa_batches.append(
+                        pa.RecordBatch.from_arrays(
+                            [pa.array([r[c] for r in buf], type=pa.string()) for c in range(ncols)],
+                            names=[f"c{c}" for c in range(ncols)],
+                        )
+                    )
+                    buf.clear()
+
+            if buf:
+                pa_batches.append(
+                    pa.RecordBatch.from_arrays(
+                        [pa.array([r[c] for r in buf], type=pa.string()) for c in range(ncols)],
+                        names=[f"c{c}" for c in range(ncols)],
+                    )
+                )
+                buf.clear()
+
+    if header is None:
+        return pd.DataFrame(), 0, 0
+
+    if not pa_batches:
+        empty_df = pd.DataFrame(columns=header, dtype=pd.StringDtype("pyarrow"))
+        return empty_df, rows_in, dropped_empty_rows
+
+    tbl = pa.Table.from_batches(pa_batches)
+    del pa_batches
+    gc.collect()
+
+    df = tbl.to_pandas(types_mapper=lambda _t: pd.StringDtype("pyarrow"))
+    df.columns = header
+    del tbl
+    gc.collect()
+
+    return df, rows_in, dropped_empty_rows
+
+
 def detect_header_skiprows(
     file_path: Path,
     sheet_name: str,
@@ -214,6 +353,19 @@ def detect_header_skiprows(
     try:
         if ext == ".csv":
             df_preview = pd.read_csv(file_path, header=None, nrows=max_scan_rows, dtype=str)
+        elif ext == ".xlsb":
+            # Stream only the top max_scan_rows via pyxlsb so large .xlsb files do not
+            # load the entire uncompressed worksheet into Rust RAM just to detect headers.
+            from pyxlsb import open_workbook
+
+            preview_rows: list[list[str | None]] = []
+            with open_workbook(str(file_path)) as wb:
+                with wb.get_sheet(sheet_name) as sh:
+                    for idx, row in enumerate(sh.rows()):
+                        if idx >= max_scan_rows:
+                            break
+                        preview_rows.append([_xlsb_cell_to_str(c.v) for c in row])
+            df_preview = pd.DataFrame(preview_rows)
         else:
             try:
                 df_preview = pd.read_excel(
@@ -373,8 +525,10 @@ def load_sheet_frame(
     ext = file_path.suffix.lower()
     if ext == ".csv":
         raw_df = pd.read_csv(file_path, skiprows=skiprows, dtype=str)
+    elif _should_stream_xlsb(file_path):
+        return _load_xlsb_streaming(file_path, sheet_name, skiprows)
     else:
-        # Fast Rust-based calamine engine dramatically accelerates large files (.xlsx, .xlsb, .xls)
+        # Fast Rust-based calamine engine dramatically accelerates normal files (.xlsx, .xlsb, .xls)
         try:
             raw_df = pd.read_excel(
                 file_path,
@@ -406,8 +560,12 @@ def load_sheet_frame(
         if non_empty_mask.all():
             break
     is_empty_row = ~non_empty_mask
-    cleaned_df = raw_df[~is_empty_row].copy()
     dropped_empty_rows = int(is_empty_row.sum())
+    if dropped_empty_rows == 0:
+        cleaned_df = raw_df
+    else:
+        cleaned_df = raw_df[~is_empty_row].copy()
+        del raw_df
 
     return cleaned_df, rows_in, dropped_empty_rows
 
@@ -426,8 +584,11 @@ def ingest_workbook(
     if not p.exists():
         raise IngestionError(f"Workbook file not found: {p}")
 
-    file_bytes = p.read_bytes()
-    file_sha256 = hashlib.sha256(file_bytes).hexdigest()
+    sha = hashlib.sha256()
+    with open(p, "rb") as _fh:
+        for _chunk in iter(lambda: _fh.read(65536), b""):
+            sha.update(_chunk)
+    file_sha256 = sha.hexdigest()
 
     audit = WorkbookAudit(
         file_path=str(p),

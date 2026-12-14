@@ -20,8 +20,8 @@ from core.version import get_app_version_label
 from reporting.cleaned_data_exporter import (
     export_dataframe_sheet,
     generate_sheet_xml_rows,
-    inject_sheet_xml_bytes,
     inject_sheets_xml_bytes,
+    write_sheet_xml_rows_to_file,
 )
 from reporting.dqa_exporter import export_dqa_exceptions_sheet, generate_dqa_xml_rows
 from reporting.excel_exporter import export_age_sex_disaggregation_sheet, export_summary_sheet
@@ -347,32 +347,43 @@ def build_reporting_package(
     }
 
     register_xml_bytes: bytes | None = None
+    register_xml_path: Path | None = None
     total_reg_rows: int | None = None
     last_reg_col: str | None = None
     is_large = len(cleaned_register) > 500
     export_register = cleaned_register
 
-    if is_large:
+    # Stream very large registers (>10k rows) directly to a temp XML file on disk so
+    # Stage 5 never allocates a 1+ GB in-memory XML string (prevents OOM on 1 GB cloud).
+    stream_register_to_disk = len(cleaned_register) > 10_000
+
+    if is_large and not stream_register_to_disk:
         cached_reg = _load_xml_cache(static_cache_dir, "register", base_meta)
         if cached_reg is not None:
             register_xml_bytes, total_reg_rows, last_reg_col = cached_reg
             is_large = total_reg_rows > 501
 
-    if register_xml_bytes is None:
+    if register_xml_bytes is None and register_xml_path is None:
         export_register = deduplicate_register_by_uic(cleaned_register)
         is_large = len(export_register) > 500
         if is_large:
-            register_xml_bytes, total_reg_rows, last_reg_col = generate_sheet_xml_rows(
-                export_register, mask_identifiers=mask_identifiers
-            )
-            _save_xml_cache(
-                static_cache_dir,
-                "register",
-                base_meta,
-                register_xml_bytes,
-                total_reg_rows,
-                last_reg_col,
-            )
+            if len(export_register) > 10_000:
+                register_xml_path = out_dir / f".stream_reg_{file_tag}.xml"
+                total_reg_rows, last_reg_col = write_sheet_xml_rows_to_file(
+                    export_register, register_xml_path, mask_identifiers=mask_identifiers
+                )
+            else:
+                register_xml_bytes, total_reg_rows, last_reg_col = generate_sheet_xml_rows(
+                    export_register, mask_identifiers=mask_identifiers
+                )
+                _save_xml_cache(
+                    static_cache_dir,
+                    "register",
+                    base_meta,
+                    register_xml_bytes,
+                    total_reg_rows,
+                    last_reg_col,
+                )
 
     kp_xml_bytes: bytes | None = None
     total_kp_rows: int | None = None
@@ -518,13 +529,17 @@ def build_reporting_package(
             pass
 
     master_injections: dict[str, dict[str, Any]] = {}
-    if is_large and register_xml_bytes is not None:
-        master_injections["Cleaned Register"] = {
-            "xml_rows_bytes": register_xml_bytes,
+    if is_large and (register_xml_bytes is not None or register_xml_path is not None):
+        reg_spec: dict[str, Any] = {
             "total_rows": total_reg_rows,
             "last_col_letter": last_reg_col,
             "resolve_styles": False,
         }
+        if register_xml_path is not None:
+            reg_spec["xml_rows_path"] = register_xml_path
+        else:
+            reg_spec["xml_rows_bytes"] = register_xml_bytes
+        master_injections["Cleaned Register"] = reg_spec
     if is_kp_large and kp_xml_bytes is not None:
         master_injections["Cleaned KPLHIV"] = {
             "xml_rows_bytes": kp_xml_bytes,
@@ -544,7 +559,7 @@ def build_reporting_package(
     reuse_cleaned = _static_artifact_valid(cleaned_data_path)
     cleaned_injections: dict[str, dict[str, Any]] = {}
     if not reuse_cleaned:
-        if (is_large and register_xml_bytes is not None) or (
+        if (is_large and (register_xml_bytes is not None or register_xml_path is not None)) or (
             is_kp_large and kp_xml_bytes is not None
         ):
             cleaned_wb = openpyxl.Workbook()
@@ -569,7 +584,7 @@ def build_reporting_package(
             cleaned_wb.save(cleaned_data_path)
             cleaned_wb.close()
             del cleaned_wb
-            if is_large and register_xml_bytes is not None:
+            if is_large and (register_xml_bytes is not None or register_xml_path is not None):
                 cleaned_injections["Cleaned Register"] = master_injections["Cleaned Register"]
             if is_kp_large and kp_xml_bytes is not None:
                 cleaned_injections["Cleaned KPLHIV"] = master_injections["Cleaned KPLHIV"]
@@ -625,19 +640,26 @@ def build_reporting_package(
         pending_jobs.append((dqa_path, dqa_injections))
 
     if pending_jobs:
-        if len(pending_jobs) == 1:
-            target_p, inj_spec = pending_jobs[0]
-            inject_sheets_xml_bytes(target_p, inj_spec)
-        else:
-            from concurrent.futures import ThreadPoolExecutor
+        try:
+            if len(pending_jobs) == 1:
+                target_p, inj_spec = pending_jobs[0]
+                inject_sheets_xml_bytes(target_p, inj_spec)
+            else:
+                from concurrent.futures import ThreadPoolExecutor
 
-            with ThreadPoolExecutor(max_workers=len(pending_jobs)) as pool:
-                futures = [
-                    pool.submit(inject_sheets_xml_bytes, target_p, inj_spec)
-                    for target_p, inj_spec in pending_jobs
-                ]
-                for fut in futures:
-                    fut.result()
+                with ThreadPoolExecutor(max_workers=len(pending_jobs)) as pool:
+                    futures = [
+                        pool.submit(inject_sheets_xml_bytes, target_p, inj_spec)
+                        for target_p, inj_spec in pending_jobs
+                    ]
+                    for fut in futures:
+                        fut.result()
+        finally:
+            if register_xml_path is not None:
+                try:
+                    register_xml_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         if cleaned_injections:
             _write_static_meta(cleaned_data_path)

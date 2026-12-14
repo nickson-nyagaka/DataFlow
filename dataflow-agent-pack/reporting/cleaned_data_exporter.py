@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import io
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -87,19 +86,15 @@ def xml_escape(val: Any) -> str:
     return _CTRL_CHAR_RE.sub("", s)
 
 
-def generate_sheet_xml_rows(
-    df: pd.DataFrame, mask_identifiers: bool = False
-) -> tuple[bytes, int, str]:
-    """Generates pure OpenXML row elements for high-performance sheet streaming.
-
-    Bypasses openpyxl in-memory DOM allocations, speeding up large-scale sheet creation
-    by orders of magnitude while preserving 100% cell values and types.
-    """
+def iter_sheet_xml_row_chunks(
+    df: pd.DataFrame,
+    mask_identifiers: bool = False,
+    batch_size: int = 2000,
+):
+    """Yields UTF-8 encoded OpenXML <row> chunks without materializing the full sheet in RAM."""
     data = apply_identifier_masking(df) if mask_identifiers else df
     cols = list(data.columns)
     col_letters = [get_column_letter(i) for i in range(1, len(cols) + 1)]
-    total_rows = len(data) + 1
-    last_col_letter = col_letters[-1] if col_letters else "A"
 
     col_kinds: list[int] = []
     for c in cols:
@@ -113,9 +108,7 @@ def generate_sheet_xml_rows(
         else:
             col_kinds.append(3)  # string / object / datetime
 
-    row_chunks: list[str] = []
     batch: list[str] = []
-    batch_size = 2000
 
     type_ = type
     str_t = str
@@ -204,13 +197,42 @@ def generate_sheet_xml_rows(
         batch.append("".join(row_parts))
 
         if len(batch) >= batch_size:
-            row_chunks.append("".join(batch))
+            yield "".join(batch).encode("utf-8")
             batch = []
 
     if batch:
-        row_chunks.append("".join(batch))
+        yield "".join(batch).encode("utf-8")
 
-    xml_bytes = "".join(row_chunks).encode("utf-8")
+
+def write_sheet_xml_rows_to_file(
+    df: pd.DataFrame,
+    dest_path: Path | str,
+    mask_identifiers: bool = False,
+) -> tuple[int, str]:
+    """Streams OpenXML row elements directly to disk to avoid multi-GB RAM spikes."""
+    ncols = len(df.columns)
+    total_rows = len(df) + 1
+    last_col_letter = get_column_letter(ncols) if ncols > 0 else "A"
+    p = Path(dest_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "wb") as fh:
+        for chunk in iter_sheet_xml_row_chunks(df, mask_identifiers=mask_identifiers):
+            fh.write(chunk)
+    return total_rows, last_col_letter
+
+
+def generate_sheet_xml_rows(
+    df: pd.DataFrame, mask_identifiers: bool = False
+) -> tuple[bytes, int, str]:
+    """Generates pure OpenXML row elements for high-performance sheet streaming.
+
+    Bypasses openpyxl in-memory DOM allocations, speeding up large-scale sheet creation
+    by orders of magnitude while preserving 100% cell values and types.
+    """
+    ncols = len(df.columns)
+    total_rows = len(df) + 1
+    last_col_letter = get_column_letter(ncols) if ncols > 0 else "A"
+    xml_bytes = b"".join(iter_sheet_xml_row_chunks(df, mask_identifiers=mask_identifiers))
     return xml_bytes, total_rows, last_col_letter
 
 
@@ -290,6 +312,26 @@ def inject_sheets_xml_bytes(
                 if total_rows and last_col_letter:
                     new_dim = f'<dimension ref="A1:{last_col_letter}{total_rows}"/>'.encode("ascii")
                     orig_sheet_xml = _DIM_TAG_RE.sub(new_dim, orig_sheet_xml, count=1)
+
+                xml_rows_path: Path | None = spec.get("xml_rows_path")
+                if xml_rows_path is not None:
+                    pos = orig_sheet_xml.find(b"</sheetData>")
+                    if pos == -1:
+                        raise ValueError(f"</sheetData> tag not found in {item.filename}")
+                    prefix = orig_sheet_xml[:pos]
+                    suffix = orig_sheet_xml[pos:]
+                    payload_size = Path(xml_rows_path).stat().st_size
+                    force_z64 = (len(prefix) + payload_size + len(suffix)) > 1_500_000_000
+                    with zout.open(item.filename, "w", force_zip64=force_z64) as fout:
+                        fout.write(prefix)
+                        with open(xml_rows_path, "rb") as fin:
+                            while True:
+                                chunk = fin.read(1_048_576)
+                                if not chunk:
+                                    break
+                                fout.write(chunk)
+                        fout.write(suffix)
+                    continue
 
                 xml_rows_bytes: bytes = spec["xml_rows_bytes"]
                 if spec.get("resolve_styles"):

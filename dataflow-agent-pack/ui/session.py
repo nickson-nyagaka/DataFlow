@@ -168,6 +168,25 @@ def reset_session() -> None:
     st.session_state["consolidation_audit"] = None
     st.session_state["rdqa"] = None
     st.session_state["rdqa_dataset"] = None
+    st.session_state["rdqa_multi"] = None
+    for k in [k for k in list(st.session_state.keys()) if str(k).startswith("rdqa_")]:
+        del st.session_state[k]
+    try:
+        from AYP.core.runner import clear_ayp_cache
+
+        clear_ayp_cache()
+    except (ImportError, AttributeError):
+        pass
+    try:
+        from rdqa.persistence import clear_all_snapshots
+
+        clear_all_snapshots()
+    except Exception:
+        pass
+    try:
+        st.cache_data.clear()
+    except Exception:
+        pass
     st.session_state["block_on_critical"] = False
     st.session_state["mask_identifiers"] = False
     st.session_state["pipeline_result"] = None

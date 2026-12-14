@@ -112,11 +112,12 @@ def parse_date_series(series: pd.Series) -> pd.Series:
 def clean_register_frame(
     df: pd.DataFrame,
     vocabularies: dict[str, dict[str, str]] | None = None,
+    inplace: bool = False,
 ) -> pd.DataFrame:
-    """Cleans a Register DataFrame without modifying the input frame in place.
+    """Cleans a Register DataFrame without modifying the input frame in place (unless inplace=True).
 
     Guarantees:
-    - Input DataFrame remains 100% immutable.
+    - Input DataFrame remains 100% immutable when inplace=False (default).
     - All string columns stripped of extraneous whitespace.
     - IDs (UIC, CCC, PE codes) cleaned of trailing '.0' and leading zeros preserved.
     - Missing sr_name assigned to 'Unknown' per D-009 (zero rows dropped).
@@ -124,7 +125,7 @@ def clean_register_frame(
     - Controlled vocabularies normalized per D-008.
     """
     try:
-        cleaned = df.copy(deep=True)
+        cleaned = df if inplace else df.copy(deep=True)
 
         # 1. Clean whitespace across all string columns
         for col in cleaned.columns:
@@ -202,10 +203,10 @@ def clean_register_frame(
         ) from exc
 
 
-def clean_kplhiv_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """Cleans a KPLHIV DataFrame without modifying the input frame in place."""
+def clean_kplhiv_frame(df: pd.DataFrame, inplace: bool = False) -> pd.DataFrame:
+    """Cleans a KPLHIV DataFrame without modifying the input frame in place (unless inplace=True)."""
     try:
-        cleaned = df.copy(deep=True)
+        cleaned = df if inplace else df.copy(deep=True)
 
         for col in cleaned.columns:
             cleaned[col] = clean_string_series(cleaned[col])

@@ -40,9 +40,11 @@ class TestRdqaRegistration:
         assert "ui/rdqa_sampling.py" in src
 
     def test_reset_session_clears_rdqa_state(self):
-        # ui/session.py must reset the rdqa bucket on New Session.
+        # ui/session.py must reset the rdqa bucket, widget keys, and disk snapshots on New Session.
         src = Path(ui_path("session.py")).read_text(encoding="utf-8")
         assert '"rdqa"' in src or "'rdqa'" in src
+        assert "clear_all_snapshots" in src
+        assert 'startswith("rdqa_")' in src
 
 
 class TestRdqaPageRender:
@@ -71,19 +73,24 @@ class TestRdqaPageRender:
         assert at.file_uploader[0].key == "rdqa_dataset_upload"
 
     def test_excluded_typologies_not_offered(self):
-        """AGYW blocked; TCS/HRG/Commodities never presented."""
+        """AGYW enabled; TCS/HRG/Commodities never presented."""
         at = AppTest.from_file(UI_RDQA, default_timeout=30)
         at.run()
         labels = " ".join(b.label for b in at.button).upper()
-        assert "AGYW" in labels  # shown but disabled
+        assert "AGYW" in labels
         for excluded in ("TCS", "HRG", "COMMODIT"):
             assert excluded not in labels
 
-    def test_agyw_button_disabled(self):
+    def test_agyw_button_enabled_and_opens_uploader(self):
         at = AppTest.from_file(UI_RDQA, default_timeout=30)
         at.run()
-        agyw = [b for b in at.button if "AGYW" in b.label]
-        assert agyw and agyw[0].disabled
+        agyw = [b for b in at.button if b.key == "rdqa_typ_AGYW"]
+        assert agyw and not agyw[0].disabled
+        agyw[0].click()
+        at.run()
+        assert not at.exception
+        assert len(at.file_uploader) == 1
+        assert at.file_uploader[0].key == "rdqa_dataset_upload"
 
     def test_independent_state_namespaced_and_reset(self):
         """rdqa_dataset state exists, is namespaced, and reset_session clears it."""
@@ -134,3 +141,98 @@ class TestRdqaPageRender:
         at = AppTest.from_file(APP_PY, default_timeout=30)
         at.run()
         assert not at.exception
+
+
+class TestRdqaSequentialWorkflow:
+    def _mock_result(self):
+        from types import SimpleNamespace
+
+        import pandas as pd
+
+        rows = []
+        for sc, pe, n in [("SubA", "Alice", 20), ("SubB", "Bob", 15)]:
+            for i in range(n):
+                rows.append({
+                    "kp_vp_unique_identifier_code": f"U{sc}{i:03d}",
+                    "Sub-County": sc,
+                    "Peer Educator": pe,
+                    "hts_q1": 1 if i % 2 == 0 else 0,
+                    "hts_q2": 0,
+                })
+        df = pd.DataFrame(rows)
+        return SimpleNamespace(
+            cleaned_register=df,
+            population="TG",
+            period_mode="SEM",
+            input_file_name="TG_Test.xlsx",
+            input_file_hash="testhash123456",
+            total_cohort=len(df),
+            total_dqa_exceptions=0,
+            critical_dqa_count=0,
+        )
+
+    def test_sequential_unlock_and_no_rdqa_record_id_exposed(self, tmp_path, monkeypatch):
+        from rdqa import persistence as _pers
+
+        monkeypatch.setattr(_pers, "RDQA_STORE_ROOT", tmp_path / "rdqa_store")
+        at = AppTest.from_file(UI_RDQA, default_timeout=30)
+        at.session_state["rdqa_dataset"] = {
+            "typology": "TG",
+            "result": self._mock_result(),
+            "file_name": "TG_Test.xlsx",
+            "file_hash": "testhash123456",
+        }
+        at.run()
+        assert not at.exception
+
+        # Before generation: Generate Stratified Sample present, Reject & Calc hidden
+        btn_keys = {b.key for b in at.button}
+        assert "rdqa_generate" in btn_keys
+        assert "rdqa_manual_btn" not in btn_keys
+        assert "rdqa_calc" not in btn_keys
+        assert "rdqa_calc_locked" not in btn_keys
+        # Random seed is internal only — no user-facing seed input
+        assert all(n.key != "rdqa_seed" for n in at.number_input)
+        assert isinstance(at.session_state["rdqa"]["seed"], int)
+        # No PE table before generation
+        assert len(at.dataframe) == 0
+
+        # Click Generate Stratified Sample
+        at.button(key="rdqa_generate").click()
+        at.run()
+        assert not at.exception
+        btn_keys = {b.key for b in at.button}
+        assert "rdqa_confirm" in btn_keys
+        assert "rdqa_manual_btn" in btn_keys
+        # PE table shown with Subcounty, Peer Educator, Sampled Peers; no _rdqa_record_id
+        for df_el in at.dataframe:
+            assert "_rdqa_record_id" not in df_el.value.columns
+        md_all = "\n".join(m.value for m in at.markdown)
+        assert "Subcounty" in md_all
+        assert "Peer Educator" in md_all
+        assert "Sampled Peers" in md_all
+        assert "_rdqa_record_id" not in md_all
+
+        # Approve sample -> unlocks Indicator Calculation
+        at.button(key="rdqa_confirm").click()
+        at.run()
+        assert not at.exception
+        btn_keys = {b.key for b in at.button}
+        assert "rdqa_calc" in btn_keys
+        for df_el in at.dataframe:
+            assert "_rdqa_record_id" not in df_el.value.columns
+
+        # Regenerating sample invalidates downstream locked state & indicators
+        at.button(key="rdqa_generate").click()
+        at.run()
+        assert not at.exception
+        assert at.session_state["rdqa"]["locked"] is None
+        assert at.session_state["rdqa"]["indicator_rows"] == []
+
+        # Reject -> opens manual verification with Subcounty Pivot Table pre-checked
+        at.button(key="rdqa_manual_btn").click()
+        at.run()
+        assert not at.exception
+        assert at.session_state["rdqa"]["mode"] == "manual"
+        assert any(r.key == "rdqa_manual_view" for r in at.radio)
+        assert any(b.key == "rdqa_apply_subcounty_pivot" for b in at.button)
