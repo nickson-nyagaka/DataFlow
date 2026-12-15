@@ -1703,12 +1703,14 @@ def inject_krcs_logo() -> None:
         var brands = PARENT.querySelectorAll('.krcs-navbar-brand');
         if (!brands.length) return;
 
-        // Deduplicate: inject_theme() can be called in both app.py and the active page.
-        // Keep only the first brand element and remove any duplicates.
-        for (var i = 1; i < brands.length; i++) {
-            brands[i].remove();
-        }
+        // Deduplicate visually without removing React-owned DOM nodes:
+        // calling .remove() detaches a node React still tracks and causes
+        // "NotFoundError: Failed to execute 'removeChild' on 'Node'" on module switch.
         var brand = brands[0];
+        brand.style.display = '';
+        for (var i = 1; i < brands.length; i++) {
+            brands[i].style.display = 'none';
+        }
 
         var sidebar     = PARENT.querySelector(SIDEBAR_SEL);
         var collapseBtn = PARENT.querySelector(COLLAPSE_BTN);
@@ -1733,6 +1735,14 @@ def inject_krcs_logo() -> None:
 
         updateLogoPos();
 
+        // Replace any prior observer/listener so reruns never leak duplicate observers.
+        if (window.parent.__krcsBrandObs) {
+            try { window.parent.__krcsBrandObs.disconnect(); } catch (e) {}
+        }
+        if (window.parent.__krcsBrandResize) {
+            try { window.parent.removeEventListener('resize', window.parent.__krcsBrandResize); } catch (e) {}
+        }
+
         // Watch for sidebar toggle (attribute changes on stSidebar or body child changes)
         var obs = new MutationObserver(function (mutations) {
             var hit = mutations.some(function (m) {
@@ -1750,6 +1760,8 @@ def inject_krcs_logo() -> None:
             attributes: true,
             attributeFilter: ['aria-expanded', 'style', 'class', 'data-testid']
         });
+        window.parent.__krcsBrandObs = obs;
+        window.parent.__krcsBrandResize = updateLogoPos;
         window.parent.addEventListener('resize', updateLogoPos);
     }
 
