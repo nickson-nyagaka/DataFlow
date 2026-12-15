@@ -82,3 +82,40 @@ def test_pipeline_cache_is_lru_bounded() -> None:
         assert last_key in _PIPELINE_CACHE
     finally:
         clear_pipeline_cache()
+
+
+def test_upload_size_guard_blocks_58mb_fsw_on_cloud_and_allows_safe_files() -> None:
+    from core.upload_limits import validate_total_upload_size, validate_upload_size
+
+    cloud_env = {"DATAFLOW_ENV": "cloud"}
+    local_env = {"DATAFLOW_ENV": "local"}
+
+    # 58 MB FSW .xlsb must be blocked on Cloud with actionable message
+    ok, msg = validate_upload_size("FSW_National.xlsb", 58 * 1024 * 1024, env=cloud_env)
+    assert not ok
+    assert "58.0 MB" in msg
+    assert "20 MB" in msg
+    assert "Split the register" in msg
+
+    # 19.6 MB FSW .xlsb is allowed on Cloud (within 20 MB cap)
+    ok_19, msg_19 = validate_upload_size("FSW.xlsb", int(19.6 * 1024 * 1024), env=cloud_env)
+    assert ok_19 and msg_19 == ""
+
+    # 26 MB .xlsx is blocked on Cloud (25 MB cap), 22 MB .xlsx allowed
+    ok_26, _ = validate_upload_size("FSW.xlsx", 26 * 1024 * 1024, env=cloud_env)
+    assert not ok_26
+    ok_22, _ = validate_upload_size("FSW.xlsx", 22 * 1024 * 1024, env=cloud_env)
+    assert ok_22
+
+    # 58 MB FSW .xlsb is allowed on Local Windows desktop (150 MB cap)
+    ok_loc, _ = validate_upload_size("FSW_National.xlsb", 58 * 1024 * 1024, env=local_env)
+    assert ok_loc
+
+    # Multi-file combined upload > 30 MB blocked on Cloud
+    ok_tot, msg_tot = validate_total_upload_size(
+        [("FSW.xlsb", 18 * 1024 * 1024), ("PWID.xlsb", 15 * 1024 * 1024)],
+        env=cloud_env,
+    )
+    assert not ok_tot
+    assert "33.0 MB" in msg_tot
+    assert "30 MB" in msg_tot

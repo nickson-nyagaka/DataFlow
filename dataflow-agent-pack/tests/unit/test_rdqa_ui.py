@@ -36,7 +36,7 @@ class TestRdqaRegistration:
 
     def test_app_navigation_includes_rdqa(self):
         app_src = Path(APP_PY).read_text(encoding="utf-8")
-        assert "launcher.py" in app_src
+        assert "from launcher import main" in app_src
         src = (PROJECT_ROOT / "launcher.py").read_text(encoding="utf-8")
         assert "RDQA Sampling" in src
         assert "ui/rdqa_sampling.py" in src

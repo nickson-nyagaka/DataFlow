@@ -460,8 +460,17 @@ def render_upload() -> None:
 
     # 5. Handle file upload & validation execution
     if uploaded_file is not None and is_configured:
-        file_bytes = uploaded_file.getvalue()
+        from core.upload_limits import uploaded_file_size_bytes, validate_upload_size
+
         file_name = uploaded_file.name
+        size_ok, size_err = validate_upload_size(file_name, uploaded_file_size_bytes(uploaded_file))
+        if not size_ok:
+            st.session_state["stage"] = "ERROR"
+            st.session_state["error_message"] = size_err
+            st.error(size_err, icon="🚫")
+            return
+
+        file_bytes = uploaded_file.getvalue()
         file_hash = compute_file_hash(file_bytes)
         ext = Path(file_name).suffix.lower()
 
@@ -778,11 +787,42 @@ def _render_consolidated_upload_workflow() -> None:
                             help=f"Upload the {full_name} ({typ}) register (.xlsx or .xlsb) with 337 Register & 72 KPLHIV columns.",
                         )
                         if uf is not None:
-                            uploads[typ] = (uf.name, uf.getvalue())
+                            from core.upload_limits import (
+                                uploaded_file_size_bytes,
+                                validate_upload_size,
+                            )
+
+                            ok_sz, err_sz = validate_upload_size(
+                                uf.name, uploaded_file_size_bytes(uf)
+                            )
+                            if not ok_sz:
+                                st.error(err_sz, icon="🚫")
+                                uploads.pop(typ, None)
+                            else:
+                                uploads[typ] = (uf.name, uf.getvalue())
                         elif typ in uploads:
                             st.caption(f"Loaded in session: `{uploads[typ][0]}`")
 
         st.session_state["consolidated_uploads"] = uploads
+
+        from core.upload_limits import validate_total_upload_size
+
+        loaded_sizes = [
+            (uploads[t][0], len(uploads[t][1]))
+            for t in selected_typs
+            if t in uploads and uploads[t] and uploads[t][1]
+        ]
+        tot_ok, tot_err = validate_total_upload_size(loaded_sizes)
+        if not tot_ok:
+            st.error(tot_err, icon="🚫")
+            st.button(
+                "🚀 Proceed to Data Processing",
+                type="primary",
+                disabled=True,
+                use_container_width=True,
+                key="btn_proceed_cons_locked_size",
+            )
+            return
 
     if len(selected_typs) < MIN_CONSOLIDATION_TYPOLOGIES:
         st.button(

@@ -315,6 +315,14 @@ def _render_powerbi_targets_fragment(ds: str, kp: str) -> None:
     )
 
     if uploaded is not None:
+        from core.upload_limits import uploaded_file_size_bytes, validate_upload_size
+
+        ok_sz, err_sz = validate_upload_size(
+            uploaded.name, uploaded_file_size_bytes(uploaded)
+        )
+        if not ok_sz:
+            st.error(err_sz, icon="🚫")
+            return
         if st.button(
             f"✅ Validate & Replace Active {ds} Targets",
             type="primary",

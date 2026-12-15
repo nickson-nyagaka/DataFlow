@@ -112,7 +112,15 @@ def render_multi_module_rdqa(
     all_validated = all(mod in datasets and datasets[mod].get("result") is not None for mod in modules)
 
     with st.expander("1. Upload & Validate Datasets", expanded=not all_validated):
+        from core.upload_limits import (
+            uploaded_file_size_bytes,
+            validate_total_upload_size,
+            validate_upload_size,
+        )
+
         uploaded_files: dict[str, Any] = {}
+        oversized = False
+        size_items: list[tuple[str, int]] = []
         for mod in modules:
             existing = datasets.get(mod)
             status_lbl = (
@@ -120,13 +128,28 @@ def render_multi_module_rdqa(
                 if existing and existing.get("result") is not None and mod in states
                 else ""
             )
-            uploaded_files[mod] = st.file_uploader(
+            up = st.file_uploader(
                 f"{mod} register workbook{status_lbl}",
                 type=UPLOAD_ACCEPT,
                 key=f"rdqa_multi_up_{mod}",
             )
+            if up is not None:
+                sz = uploaded_file_size_bytes(up)
+                ok_sz, err_sz = validate_upload_size(up.name, sz)
+                if not ok_sz:
+                    st.error(err_sz, icon="🚫")
+                    oversized = True
+                    up = None
+                else:
+                    size_items.append((up.name, sz))
+            uploaded_files[mod] = up
 
-        ready_to_process = all(
+        tot_ok, tot_err = validate_total_upload_size(size_items)
+        if not tot_ok:
+            st.error(tot_err, icon="🚫")
+            oversized = True
+
+        ready_to_process = (not oversized) and all(
             uploaded_files[mod] is not None or (mod in datasets and datasets[mod].get("result") is not None)
             for mod in modules
         )

@@ -29,531 +29,538 @@ from ui.theme import (
     section_container,
 )
 
-st.set_page_config(
-    page_title="DATAFLOW Multi-Module Data Management System",
-    page_icon="📊",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 
-# Ensure universal theme is injected
-inject_theme()
+def main() -> None:
+    """Render the DATAFLOW Multi-Module Gateway and active module."""
+    st.set_page_config(
+        page_title="DATAFLOW Multi-Module Data Management System",
+        page_icon="📊",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
 
-# Global session defaults
-if "theme_mode" not in st.session_state:
-    st.session_state["theme_mode"] = "light"
-if "active_module" not in st.session_state:
-    st.session_state["active_module"] = None
+    # Ensure universal theme is injected
+    inject_theme()
 
-active_module = st.session_state.get("active_module")
+    # Global session defaults
+    if "theme_mode" not in st.session_state:
+        st.session_state["theme_mode"] = "light"
+    if "active_module" not in st.session_state:
+        st.session_state["active_module"] = None
 
-# -----------------------------------------------------------------------------
-# 1. MODULE CHOOSER SCREEN (when active_module is None)
-# -----------------------------------------------------------------------------
-if active_module is None:
-    with st.sidebar:
-        st.markdown("### 📊 DATAFLOW Gateway")
-        st.caption("Kenya Red Cross Society")
-        is_dark = (st.session_state.get("theme_mode", "light") == "dark")
-        toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
-        if st.button(toggle_label, use_container_width=True, key="gateway_theme_toggle"):
-            st.session_state["theme_mode"] = "light" if is_dark else "dark"
-            st.rerun()
+    active_module = st.session_state.get("active_module")
 
-    st.markdown(
-        hero_html(
-            title="DATAFLOW Multi-Module Gateway",
-            subtitle="Automated cohort ingestion, indicator derivation, Reporting & Analytical Outputs",
-            eyebrow="MULTI-MODULE DATA MANAGEMENT PLATFORM",
-            badges=[
-                ("🏥 Kenya Red Cross Society", "red"),
-                ("👥 Key Populations (KP)", "green"),
-                ("🌸 Adolescents & Young People (AYP)", "charcoal"),
-                ("🧪 RDQA Sampling & Verification", "green"),
-                ("🔒 Localhost / 100% Offline", "red"),
+    # -----------------------------------------------------------------------------
+    # 1. MODULE CHOOSER SCREEN (when active_module is None)
+    # -----------------------------------------------------------------------------
+    if active_module is None:
+        with st.sidebar:
+            st.markdown("### 📊 DATAFLOW Gateway")
+            st.caption("Kenya Red Cross Society")
+            is_dark = (st.session_state.get("theme_mode", "light") == "dark")
+            toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
+            if st.button(toggle_label, use_container_width=True, key="gateway_theme_toggle"):
+                st.session_state["theme_mode"] = "light" if is_dark else "dark"
+                st.rerun()
+
+        st.markdown(
+            hero_html(
+                title="DATAFLOW Multi-Module Gateway",
+                subtitle="Automated cohort ingestion, indicator derivation, Reporting & Analytical Outputs",
+                eyebrow="MULTI-MODULE DATA MANAGEMENT PLATFORM",
+                badges=[
+                    ("🏥 Kenya Red Cross Society", "red"),
+                    ("👥 Key Populations (KP)", "green"),
+                    ("🌸 Adolescents & Young People (AYP)", "charcoal"),
+                    ("🧪 RDQA Sampling & Verification", "green"),
+                    ("🔒 Localhost / 100% Offline", "red"),
+                ],
+            ),
+            unsafe_allow_html=True,
+        )
+
+        with section_container("sec_module_chooser"):
+            st.subheader("Select Program Module to Launch")
+            st.caption("Choose population module you want to work on.")
+
+            col1, col2, col3 = st.columns(3)
+
+            with col1:
+                with card_container("card_choose_kp"):
+                    st.markdown("### 👥 Key Populations (KP)")
+                    st.markdown(
+                        """
+                        **Target Cohorts:** FSW, MSM, PWID, TG, VP.
+
+                        - Full Global Fund Kenya KP register parsing.
+                        - Clinical encounter validation & KPLHIV cascades.
+                        - Quarterly (Q1/Q2) and Semi-Annual (SEM) reporting cycles.
+                        - Individual typology OR 5-dataset Multi-Typology Consolidation.
+                        """
+                    )
+                    if st.button("Launch Key Populations Module ➡️", type="primary", use_container_width=True, key="btn_launch_kp"):
+                        st.session_state["active_module"] = "KP"
+                        st.session_state["kp_processing_mode"] = None
+                        st.rerun()
+
+            with col2:
+                with card_container("card_choose_ayp"):
+                    st.markdown("### 🌸 Adolescents & Young People (AYP / AGYW)")
+                    st.markdown(
+                        """
+                        **Target Cohorts:** Adolescents & Young People, AGYW.
+
+                        - Dual-tracker ingestion: Integrated Tracker & AYPLHIV.
+                        - Defined Package, HTS, PrEP, and SRH service derivation.
+                        - Full AGYW 3-indicator demographic disaggregated pivot.
+                        - Standalone flat SR summary export with dynamic formulas.
+                        """
+                    )
+                    if st.button("Launch AYP / AGYW Module ➡️", type="primary", use_container_width=True, key="btn_launch_ayp"):
+                        st.session_state["active_module"] = "AYP"
+                        st.rerun()
+
+            with col3:
+                with card_container("card_choose_rdqa"):
+                    st.markdown("### 🧪 RDQA Sampling")
+                    st.markdown(
+                        """
+                        **Programme Verification & Rapid Data Quality Assessment.**
+
+                        - Independent typology-first workflow (FSW, MSM, PWID, TG, FFX, Truckers).
+                        - Stratified sampling by Peer Educator with reproducible seeds.
+                        - Manual selection, locked sample versions & integrity checks.
+                        - Quarterly indicator verification (HTS, HE, STI, CD, TB, NSP, PrEP).
+                        - Excel export in the approved RDQA template format.
+                        """
+                    )
+                    if st.button("Launch RDQA Sampling ➡️", type="primary", use_container_width=True, key="btn_launch_rdqa"):
+                        st.session_state["active_module"] = "RDQA"
+                        st.rerun()
+
+        with section_container("sec_gateway_powerbi"):
+            from ui.powerbi_widgets import render_gateway_powerbi_section
+
+            render_gateway_powerbi_section()
+
+        st.markdown(footer_html(), unsafe_allow_html=True)
+        st.stop()
+
+    # -----------------------------------------------------------------------------
+    # 2. ACTIVE MODULE: KEY POPULATIONS (KP)
+    # -----------------------------------------------------------------------------
+    elif active_module == "KP":
+        from ui.session import get_current_workflow_stage, init_session_state, reset_session
+
+        init_session_state()
+
+        pages = {
+            "Workflow": [
+                st.Page("ui/upload.py", title="Upload Data", icon=":material/upload_file:", default=True),
+                st.Page("ui/processing.py", title="Processing", icon=":material/sync:"),
+                st.Page("ui/data_quality.py", title="Data Quality", icon=":material/fact_check:"),
+                st.Page("ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
+                st.Page("ui/analytics.py", title="Analytics", icon=":material/analytics:"),
+                st.Page("ui/exports.py", title="Export Reports", icon=":material/download:"),
             ],
-        ),
-        unsafe_allow_html=True,
-    )
+            "RDQA": [
+                st.Page("ui/rdqa_sampling.py", title="RDQA Sampling", icon=":material/fact_check:"),
+            ],
+            "Reporting": [
+                st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
+            ],
+            "System": [
+                st.Page("ui/configuration.py", title="Configuration", icon=":material/settings:"),
+                st.Page("ui/about.py", title="About", icon=":material/info:"),
+            ],
+        }
 
-    with section_container("sec_module_chooser"):
-        st.subheader("Select Program Module to Launch")
-        st.caption("Choose population module you want to work on.")
+        with st.sidebar:
+            st.markdown("### 📊 DATAFLOW — KP")
+            st.caption("Key Populations Module (FSW, MSM, PWID, TG, VP)\n\n**Kenya Red Cross Society**")
 
-        col1, col2, col3 = st.columns(3)
-
-        with col1:
-            with card_container("card_choose_kp"):
-                st.markdown("### 👥 Key Populations (KP)")
-                st.markdown(
-                    """
-                    **Target Cohorts:** FSW, MSM, PWID, TG, VP.
-
-                    - Full Global Fund Kenya KP register parsing.
-                    - Clinical encounter validation & KPLHIV cascades.
-                    - Quarterly (Q1/Q2) and Semi-Annual (SEM) reporting cycles.
-                    - Individual typology OR 5-dataset Multi-Typology Consolidation.
-                    """
-                )
-                if st.button("Launch Key Populations Module ➡️", type="primary", use_container_width=True, key="btn_launch_kp"):
-                    st.session_state["active_module"] = "KP"
-                    st.session_state["kp_processing_mode"] = None
-                    st.rerun()
-
-        with col2:
-            with card_container("card_choose_ayp"):
-                st.markdown("### 🌸 Adolescents & Young People (AYP / AGYW)")
-                st.markdown(
-                    """
-                    **Target Cohorts:** Adolescents & Young People, AGYW.
-
-                    - Dual-tracker ingestion: Integrated Tracker & AYPLHIV.
-                    - Defined Package, HTS, PrEP, and SRH service derivation.
-                    - Full AGYW 3-indicator demographic disaggregated pivot.
-                    - Standalone flat SR summary export with dynamic formulas.
-                    """
-                )
-                if st.button("Launch AYP / AGYW Module ➡️", type="primary", use_container_width=True, key="btn_launch_ayp"):
-                    st.session_state["active_module"] = "AYP"
-                    st.rerun()
-
-        with col3:
-            with card_container("card_choose_rdqa"):
-                st.markdown("### 🧪 RDQA Sampling")
-                st.markdown(
-                    """
-                    **Programme Verification & Rapid Data Quality Assessment.**
-
-                    - Independent typology-first workflow (FSW, MSM, PWID, TG, FFX, Truckers).
-                    - Stratified sampling by Peer Educator with reproducible seeds.
-                    - Manual selection, locked sample versions & integrity checks.
-                    - Quarterly indicator verification (HTS, HE, STI, CD, TB, NSP, PrEP).
-                    - Excel export in the approved RDQA template format.
-                    """
-                )
-                if st.button("Launch RDQA Sampling ➡️", type="primary", use_container_width=True, key="btn_launch_rdqa"):
-                    st.session_state["active_module"] = "RDQA"
-                    st.rerun()
-
-    with section_container("sec_gateway_powerbi"):
-        from ui.powerbi_widgets import render_gateway_powerbi_section
-
-        render_gateway_powerbi_section()
-
-    st.markdown(footer_html(), unsafe_allow_html=True)
-    st.stop()
-
-# -----------------------------------------------------------------------------
-# 2. ACTIVE MODULE: KEY POPULATIONS (KP)
-# -----------------------------------------------------------------------------
-elif active_module == "KP":
-    from ui.session import get_current_workflow_stage, init_session_state, reset_session
-
-    init_session_state()
-
-    pages = {
-        "Workflow": [
-            st.Page("ui/upload.py", title="Upload Data", icon=":material/upload_file:", default=True),
-            st.Page("ui/processing.py", title="Processing", icon=":material/sync:"),
-            st.Page("ui/data_quality.py", title="Data Quality", icon=":material/fact_check:"),
-            st.Page("ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
-            st.Page("ui/analytics.py", title="Analytics", icon=":material/analytics:"),
-            st.Page("ui/exports.py", title="Export Reports", icon=":material/download:"),
-        ],
-        "RDQA": [
-            st.Page("ui/rdqa_sampling.py", title="RDQA Sampling", icon=":material/fact_check:"),
-        ],
-        "Reporting": [
-            st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
-        ],
-        "System": [
-            st.Page("ui/configuration.py", title="Configuration", icon=":material/settings:"),
-            st.Page("ui/about.py", title="About", icon=":material/info:"),
-        ],
-    }
-
-    with st.sidebar:
-        st.markdown("### 📊 DATAFLOW — KP")
-        st.caption("Key Populations Module (FSW, MSM, PWID, TG, VP)\n\n**Kenya Red Cross Society**")
-
-        # Theme toggle
-        is_dark = (st.session_state.get("theme_mode", "light") == "dark")
-        toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
-        if st.button(toggle_label, use_container_width=True, key="kp_launcher_theme_toggle"):
-            st.session_state["theme_mode"] = "light" if is_dark else "dark"
-            st.rerun()
-
-        st.divider()
-
-        # Switch Module Control with Confirmation
-        st.markdown("#### 🔀 Active Module: **Key Populations**")
-        if st.session_state.get("confirm_switch_module"):
-            st.warning("Switching modules will clear unsaved cohort data.", icon="⚠️")
-            c_yes, c_no = st.columns(2)
-            with c_yes:
-                if st.button("Confirm", type="primary", use_container_width=True, key="kp_btn_confirm_switch"):
-                    reset_session()
-                    st.session_state["active_module"] = None
-                    st.session_state["confirm_switch_module"] = False
-                    st.rerun()
-            with c_no:
-                if st.button("Cancel", use_container_width=True, key="kp_btn_cancel_switch"):
-                    st.session_state["confirm_switch_module"] = False
-                    st.rerun()
-        else:
-            if st.button("Switch Module 🔀", use_container_width=True, key="kp_btn_switch_module"):
-                st.session_state["confirm_switch_module"] = True
+            # Theme toggle
+            is_dark = (st.session_state.get("theme_mode", "light") == "dark")
+            toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
+            if st.button(toggle_label, use_container_width=True, key="kp_launcher_theme_toggle"):
+                st.session_state["theme_mode"] = "light" if is_dark else "dark"
                 st.rerun()
 
-        st.divider()
+            st.divider()
 
-        # Active Session Overview
-        current_stage = get_current_workflow_stage()
-        pop = st.session_state.get("population")
-        per = st.session_state.get("period_mode")
-        fname = st.session_state.get("uploaded_file_name", "")
-        has_active = current_stage != WorkflowStage.EMPTY or bool(fname)
+            # Switch Module Control with Confirmation
+            st.markdown("#### 🔀 Active Module: **Key Populations**")
+            if st.session_state.get("confirm_switch_module"):
+                st.warning("Switching modules will clear unsaved cohort data.", icon="⚠️")
+                c_yes, c_no = st.columns(2)
+                with c_yes:
+                    if st.button("Confirm", type="primary", use_container_width=True, key="kp_btn_confirm_switch"):
+                        reset_session()
+                        st.session_state["active_module"] = None
+                        st.session_state["confirm_switch_module"] = False
+                        st.rerun()
+                with c_no:
+                    if st.button("Cancel", use_container_width=True, key="kp_btn_cancel_switch"):
+                        st.session_state["confirm_switch_module"] = False
+                        st.rerun()
+            else:
+                if st.button("Switch Module 🔀", use_container_width=True, key="kp_btn_switch_module"):
+                    st.session_state["confirm_switch_module"] = True
+                    st.rerun()
 
-        badge_color = {
-            WorkflowStage.EMPTY: "gray",
-            WorkflowStage.UPLOADED: "red",
-            WorkflowStage.PROCESSING: "red",
-            WorkflowStage.PROCESSED: "green",
-            WorkflowStage.DQA_REVIEWED: "green",
-            WorkflowStage.DASHBOARD_VIEWED: "green",
-            WorkflowStage.ANALYTICS_VIEWED: "green",
-            WorkflowStage.EXPORT_READY: "green",
-            WorkflowStage.COMPLETED: "green",
-        }.get(current_stage, "gray")
+            st.divider()
 
-        if not has_active:
-            st.info("**NO ACTIVE SESSION**\n\nUpload a cohort register to begin.", icon="ℹ️")
-        else:
-            st.markdown(f"**Status:** :{badge_color}[{current_stage.value.upper()}]")
-            st.markdown(f"**Population:** `{pop if pop else 'Not Selected'}`")
-            st.markdown(f"**Period:** `{per if per else 'Not Selected'}`")
-            if fname:
-                st.markdown(f"**File:** `{fname[:18]}...`")
+            # Active Session Overview
+            current_stage = get_current_workflow_stage()
+            pop = st.session_state.get("population")
+            per = st.session_state.get("period_mode")
+            fname = st.session_state.get("uploaded_file_name", "")
+            has_active = current_stage != WorkflowStage.EMPTY or bool(fname)
 
-            # Display progress percentage
-            overall_pct = st.session_state.get("overall_progress", 0)
-            if current_stage in (
-                WorkflowStage.PROCESSED,
-                WorkflowStage.DQA_REVIEWED,
-                WorkflowStage.DASHBOARD_VIEWED,
-                WorkflowStage.ANALYTICS_VIEWED,
-                WorkflowStage.EXPORT_READY,
-                WorkflowStage.COMPLETED,
-            ):
-                overall_pct = 100
-            elif current_stage == WorkflowStage.EMPTY:
-                overall_pct = 0
-            st.markdown(f"**Progress:** `{int(overall_pct)}%`")
+            badge_color = {
+                WorkflowStage.EMPTY: "gray",
+                WorkflowStage.UPLOADED: "red",
+                WorkflowStage.PROCESSING: "red",
+                WorkflowStage.PROCESSED: "green",
+                WorkflowStage.DQA_REVIEWED: "green",
+                WorkflowStage.DASHBOARD_VIEWED: "green",
+                WorkflowStage.ANALYTICS_VIEWED: "green",
+                WorkflowStage.EXPORT_READY: "green",
+                WorkflowStage.COMPLETED: "green",
+            }.get(current_stage, "gray")
 
-            st.markdown("---")
-            st.markdown("**Workflow Stage:**")
-            checklist = get_workflow_checklist(current_stage)
-            for item in checklist:
-                icon = item["icon"]
-                title = item["title"]
-                if icon == "✓":
-                    st.markdown(f"&nbsp;&nbsp;`{icon}` **{title}**")
-                elif icon == "●":
-                    st.markdown(f"&nbsp;&nbsp;:{badge_color}[`{icon}` **{title}**]")
-                else:
-                    st.markdown(f"&nbsp;&nbsp;`{icon}` <span style='color:{CHARCOAL_400}'>{title}</span>", unsafe_allow_html=True)
+            if not has_active:
+                st.info("**NO ACTIVE SESSION**\n\nUpload a cohort register to begin.", icon="ℹ️")
+            else:
+                st.markdown(f"**Status:** :{badge_color}[{current_stage.value.upper()}]")
+                st.markdown(f"**Population:** `{pop if pop else 'Not Selected'}`")
+                st.markdown(f"**Period:** `{per if per else 'Not Selected'}`")
+                if fname:
+                    st.markdown(f"**File:** `{fname[:18]}...`")
 
-        st.divider()
-        from ui.powerbi_widgets import render_sidebar_powerbi_launcher
+                # Display progress percentage
+                overall_pct = st.session_state.get("overall_progress", 0)
+                if current_stage in (
+                    WorkflowStage.PROCESSED,
+                    WorkflowStage.DQA_REVIEWED,
+                    WorkflowStage.DASHBOARD_VIEWED,
+                    WorkflowStage.ANALYTICS_VIEWED,
+                    WorkflowStage.EXPORT_READY,
+                    WorkflowStage.COMPLETED,
+                ):
+                    overall_pct = 100
+                elif current_stage == WorkflowStage.EMPTY:
+                    overall_pct = 0
+                st.markdown(f"**Progress:** `{int(overall_pct)}%`")
 
-        render_sidebar_powerbi_launcher("kp")
+                st.markdown("---")
+                st.markdown("**Workflow Stage:**")
+                checklist = get_workflow_checklist(current_stage)
+                for item in checklist:
+                    icon = item["icon"]
+                    title = item["title"]
+                    if icon == "✓":
+                        st.markdown(f"&nbsp;&nbsp;`{icon}` **{title}**")
+                    elif icon == "●":
+                        st.markdown(f"&nbsp;&nbsp;:{badge_color}[`{icon}` **{title}**]")
+                    else:
+                        st.markdown(f"&nbsp;&nbsp;`{icon}` <span style='color:{CHARCOAL_400}'>{title}</span>", unsafe_allow_html=True)
 
-        if st.button("🔄 New Session", use_container_width=True, key="kp_new_ses_btn"):
-            reset_session()
-            st.rerun()
+            st.divider()
+            from ui.powerbi_widgets import render_sidebar_powerbi_launcher
 
-    # Visually disable locked navigation links in the sidebar per Master Brief §4 & §5
-    workflow_page_rules = [
-        ("Processing", "processing"),
-        ("Data Quality", "data_quality"),
-        ("Dashboard", "dashboard"),
-        ("Analytics", "analytics"),
-        ("Export Reports", "exports"),
-    ]
-    locked_selectors = []
-    for p_title, file_slug in workflow_page_rules:
-        if not can_access_page(p_title, current_stage):
-            locked_selectors.append(
-                'a[data-testid="stSidebarNavLink"]'
-                f'[href*="{file_slug}"]:not([href*="powerbi_dashboard"])'
+            render_sidebar_powerbi_launcher("kp")
+
+            if st.button("🔄 New Session", use_container_width=True, key="kp_new_ses_btn"):
+                reset_session()
+                st.rerun()
+
+        # Visually disable locked navigation links in the sidebar per Master Brief §4 & §5
+        workflow_page_rules = [
+            ("Processing", "processing"),
+            ("Data Quality", "data_quality"),
+            ("Dashboard", "dashboard"),
+            ("Analytics", "analytics"),
+            ("Export Reports", "exports"),
+        ]
+        locked_selectors = []
+        for p_title, file_slug in workflow_page_rules:
+            if not can_access_page(p_title, current_stage):
+                locked_selectors.append(
+                    'a[data-testid="stSidebarNavLink"]'
+                    f'[href*="{file_slug}"]:not([href*="powerbi_dashboard"])'
+                )
+
+        if locked_selectors:
+            css_rules = ",\n".join(locked_selectors)
+            st.markdown(
+                f"""
+                <style>
+                {css_rules} {{
+                    opacity: 0.35 !important;
+                    pointer-events: none !important;
+                    cursor: not-allowed !important;
+                    filter: grayscale(80%) !important;
+                }}
+                </style>
+                """,
+                unsafe_allow_html=True,
             )
 
-    if locked_selectors:
-        css_rules = ",\n".join(locked_selectors)
-        st.markdown(
-            f"""
-            <style>
-            {css_rules} {{
-                opacity: 0.35 !important;
-                pointer-events: none !important;
-                cursor: not-allowed !important;
-                filter: grayscale(80%) !important;
-            }}
-            </style>
-            """,
-            unsafe_allow_html=True,
+        pg = st.navigation(pages)
+        pg.run()
+
+    # -----------------------------------------------------------------------------
+    # 3. ACTIVE MODULE: RDQA SAMPLING & VERIFICATION (independent workflow)
+    # -----------------------------------------------------------------------------
+    elif active_module == "RDQA":
+        from ui.session import init_session_state, reset_session
+
+        init_session_state()
+
+        pages = {
+            "RDQA": [
+                st.Page("ui/rdqa_sampling.py", title="RDQA Sampling", icon=":material/fact_check:", default=True),
+            ],
+            "System": [
+                st.Page("ui/configuration.py", title="Configuration", icon=":material/settings:"),
+                st.Page("ui/about.py", title="About", icon=":material/info:"),
+            ],
+        }
+
+        with st.sidebar:
+            st.markdown("### 🧪 DATAFLOW — RDQA")
+            st.caption("Rapid Data Quality Assessment — Sampling & Indicator Verification\n\n**Kenya Red Cross Society**")
+
+            # Theme toggle
+            is_dark = (st.session_state.get("theme_mode", "light") == "dark")
+            toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
+            if st.button(toggle_label, use_container_width=True, key="rdqa_launcher_theme_toggle"):
+                st.session_state["theme_mode"] = "light" if is_dark else "dark"
+                st.rerun()
+
+            st.divider()
+
+            # Independent RDQA workflow entry — always accessible
+            st.markdown("#### 🧪 RDQA Sampling")
+            st.caption("Generate, review and manage programme-specific RDQA samples and verification indicators.")
+            if st.button("Open RDQA Sampling", type="primary", use_container_width=True,
+                         key="rdqa_sidebar_open"):
+                st.switch_page("ui/rdqa_sampling.py")
+
+            st.divider()
+
+            # Switch Module Control with Confirmation
+            st.markdown("#### 🔀 Active Module: **RDQA**")
+            if st.session_state.get("rdqa_confirm_switch_module"):
+                st.warning("Switching modules will clear unsaved RDQA working state.", icon="⚠️")
+                c_yes, c_no = st.columns(2)
+                with c_yes:
+                    if st.button("Confirm", type="primary", use_container_width=True, key="rdqa_btn_confirm_switch"):
+                        reset_session()
+                        st.session_state["active_module"] = None
+                        st.session_state["rdqa_confirm_switch_module"] = False
+                        st.rerun()
+                with c_no:
+                    if st.button("Cancel", use_container_width=True, key="rdqa_btn_cancel_switch"):
+                        st.session_state["rdqa_confirm_switch_module"] = False
+                        st.rerun()
+            else:
+                if st.button("Switch Module 🔀", use_container_width=True, key="rdqa_btn_switch_module"):
+                    st.session_state["rdqa_confirm_switch_module"] = True
+                    st.rerun()
+
+            st.divider()
+
+            # RDQA session summary (namespaced state only — no Reporting deps)
+            rdqa_state = st.session_state.get("rdqa") or {}
+            rdqa_ds = st.session_state.get("rdqa_dataset") or {}
+            locked = rdqa_state.get("locked")
+            if rdqa_ds.get("typology") or locked is not None:
+                st.markdown("**RDQA Session:**")
+                if rdqa_ds.get("typology"):
+                    st.markdown(f"**Typology:** `{rdqa_ds['typology']}`")
+                if rdqa_ds.get("file_name"):
+                    st.markdown(f"**File:** `{str(rdqa_ds['file_name'])[:18]}...`")
+                if locked is not None:
+                    st.markdown(f"**Locked sample:** `{locked.version_id}`")
+            else:
+                st.info("**RDQA READY**\n\nSelect a typology and upload a register to begin.", icon="ℹ️")
+
+            st.divider()
+            from ui.powerbi_widgets import render_sidebar_powerbi_launcher
+
+            render_sidebar_powerbi_launcher("rdqa")
+
+            if st.button("🔄 New Session", use_container_width=True, key="rdqa_new_ses_btn"):
+                reset_session()
+                st.rerun()
+
+        pg = st.navigation(pages)
+        pg.run()
+
+    # -----------------------------------------------------------------------------
+    # 4. ACTIVE MODULE: ADOLESCENTS & YOUNG PEOPLE (AYP / AGYW)
+    # -----------------------------------------------------------------------------
+    elif active_module == "AYP":
+        from AYP.ui.session import (
+            ayp_get_current_workflow_stage,
+            ayp_init_session_state,
+            ayp_reset_session,
         )
 
-    pg = st.navigation(pages)
-    pg.run()
+        ayp_init_session_state()
 
-# -----------------------------------------------------------------------------
-# 3. ACTIVE MODULE: RDQA SAMPLING & VERIFICATION (independent workflow)
-# -----------------------------------------------------------------------------
-elif active_module == "RDQA":
-    from ui.session import init_session_state, reset_session
+        pages = {
+            "Workflow": [
+                st.Page("AYP/ui/upload.py", title="Upload Data", icon=":material/upload_file:", default=True),
+                st.Page("AYP/ui/processing.py", title="Processing", icon=":material/sync:"),
+                st.Page("AYP/ui/data_quality.py", title="Data Quality", icon=":material/fact_check:"),
+                st.Page("AYP/ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
+                st.Page("AYP/ui/analytics.py", title="Analytics", icon=":material/analytics:"),
+                st.Page("AYP/ui/exports.py", title="Export Reports", icon=":material/download:"),
+            ],
+            "Reporting": [
+                st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
+            ],
+            "System": [
+                st.Page("AYP/ui/configuration.py", title="Configuration", icon=":material/settings:"),
+                st.Page("AYP/ui/about.py", title="About", icon=":material/info:"),
+            ],
+        }
 
-    init_session_state()
+        with st.sidebar:
+            st.markdown("### 🌸 DATAFLOW — AYP")
+            st.caption("Adolescents & Young People (AYP / AGYW)\n\n**Kenya Red Cross Society**")
 
-    pages = {
-        "RDQA": [
-            st.Page("ui/rdqa_sampling.py", title="RDQA Sampling", icon=":material/fact_check:", default=True),
-        ],
-        "System": [
-            st.Page("ui/configuration.py", title="Configuration", icon=":material/settings:"),
-            st.Page("ui/about.py", title="About", icon=":material/info:"),
-        ],
-    }
-
-    with st.sidebar:
-        st.markdown("### 🧪 DATAFLOW — RDQA")
-        st.caption("Rapid Data Quality Assessment — Sampling & Indicator Verification\n\n**Kenya Red Cross Society**")
-
-        # Theme toggle
-        is_dark = (st.session_state.get("theme_mode", "light") == "dark")
-        toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
-        if st.button(toggle_label, use_container_width=True, key="rdqa_launcher_theme_toggle"):
-            st.session_state["theme_mode"] = "light" if is_dark else "dark"
-            st.rerun()
-
-        st.divider()
-
-        # Independent RDQA workflow entry — always accessible
-        st.markdown("#### 🧪 RDQA Sampling")
-        st.caption("Generate, review and manage programme-specific RDQA samples and verification indicators.")
-        if st.button("Open RDQA Sampling", type="primary", use_container_width=True,
-                     key="rdqa_sidebar_open"):
-            st.switch_page("ui/rdqa_sampling.py")
-
-        st.divider()
-
-        # Switch Module Control with Confirmation
-        st.markdown("#### 🔀 Active Module: **RDQA**")
-        if st.session_state.get("rdqa_confirm_switch_module"):
-            st.warning("Switching modules will clear unsaved RDQA working state.", icon="⚠️")
-            c_yes, c_no = st.columns(2)
-            with c_yes:
-                if st.button("Confirm", type="primary", use_container_width=True, key="rdqa_btn_confirm_switch"):
-                    reset_session()
-                    st.session_state["active_module"] = None
-                    st.session_state["rdqa_confirm_switch_module"] = False
-                    st.rerun()
-            with c_no:
-                if st.button("Cancel", use_container_width=True, key="rdqa_btn_cancel_switch"):
-                    st.session_state["rdqa_confirm_switch_module"] = False
-                    st.rerun()
-        else:
-            if st.button("Switch Module 🔀", use_container_width=True, key="rdqa_btn_switch_module"):
-                st.session_state["rdqa_confirm_switch_module"] = True
+            # Theme toggle
+            is_dark = (st.session_state.get("theme_mode", "light") == "dark")
+            toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
+            if st.button(toggle_label, use_container_width=True, key="ayp_launcher_theme_toggle"):
+                st.session_state["theme_mode"] = "light" if is_dark else "dark"
                 st.rerun()
 
-        st.divider()
+            st.divider()
 
-        # RDQA session summary (namespaced state only — no Reporting deps)
-        rdqa_state = st.session_state.get("rdqa") or {}
-        rdqa_ds = st.session_state.get("rdqa_dataset") or {}
-        locked = rdqa_state.get("locked")
-        if rdqa_ds.get("typology") or locked is not None:
-            st.markdown("**RDQA Session:**")
-            if rdqa_ds.get("typology"):
-                st.markdown(f"**Typology:** `{rdqa_ds['typology']}`")
-            if rdqa_ds.get("file_name"):
-                st.markdown(f"**File:** `{str(rdqa_ds['file_name'])[:18]}...`")
-            if locked is not None:
-                st.markdown(f"**Locked sample:** `{locked.version_id}`")
-        else:
-            st.info("**RDQA READY**\n\nSelect a typology and upload a register to begin.", icon="ℹ️")
-
-        st.divider()
-        from ui.powerbi_widgets import render_sidebar_powerbi_launcher
-
-        render_sidebar_powerbi_launcher("rdqa")
-
-        if st.button("🔄 New Session", use_container_width=True, key="rdqa_new_ses_btn"):
-            reset_session()
-            st.rerun()
-
-    pg = st.navigation(pages)
-    pg.run()
-
-# -----------------------------------------------------------------------------
-# 4. ACTIVE MODULE: ADOLESCENTS & YOUNG PEOPLE (AYP / AGYW)
-# -----------------------------------------------------------------------------
-elif active_module == "AYP":
-    from AYP.ui.session import (
-        ayp_get_current_workflow_stage,
-        ayp_init_session_state,
-        ayp_reset_session,
-    )
-
-    ayp_init_session_state()
-
-    pages = {
-        "Workflow": [
-            st.Page("AYP/ui/upload.py", title="Upload Data", icon=":material/upload_file:", default=True),
-            st.Page("AYP/ui/processing.py", title="Processing", icon=":material/sync:"),
-            st.Page("AYP/ui/data_quality.py", title="Data Quality", icon=":material/fact_check:"),
-            st.Page("AYP/ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
-            st.Page("AYP/ui/analytics.py", title="Analytics", icon=":material/analytics:"),
-            st.Page("AYP/ui/exports.py", title="Export Reports", icon=":material/download:"),
-        ],
-        "Reporting": [
-            st.Page("ui/powerbi_dashboard.py", title="Power BI Dashboard", icon=":material/query_stats:"),
-        ],
-        "System": [
-            st.Page("AYP/ui/configuration.py", title="Configuration", icon=":material/settings:"),
-            st.Page("AYP/ui/about.py", title="About", icon=":material/info:"),
-        ],
-    }
-
-    with st.sidebar:
-        st.markdown("### 🌸 DATAFLOW — AYP")
-        st.caption("Adolescents & Young People (AYP / AGYW)\n\n**Kenya Red Cross Society**")
-
-        # Theme toggle
-        is_dark = (st.session_state.get("theme_mode", "light") == "dark")
-        toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
-        if st.button(toggle_label, use_container_width=True, key="ayp_launcher_theme_toggle"):
-            st.session_state["theme_mode"] = "light" if is_dark else "dark"
-            st.rerun()
-
-        st.divider()
-
-        # Switch Module Control with Confirmation
-        st.markdown("#### 🔀 Active Module: **AYP / AGYW**")
-        if st.session_state.get("ayp_confirm_switch_module"):
-            st.warning("Switching modules will clear unsaved cohort data.", icon="⚠️")
-            c_yes, c_no = st.columns(2)
-            with c_yes:
-                if st.button("Confirm", type="primary", use_container_width=True, key="ayp_btn_confirm_switch"):
-                    ayp_reset_session()
-                    st.session_state["active_module"] = None
-                    st.session_state["ayp_confirm_switch_module"] = False
+            # Switch Module Control with Confirmation
+            st.markdown("#### 🔀 Active Module: **AYP / AGYW**")
+            if st.session_state.get("ayp_confirm_switch_module"):
+                st.warning("Switching modules will clear unsaved cohort data.", icon="⚠️")
+                c_yes, c_no = st.columns(2)
+                with c_yes:
+                    if st.button("Confirm", type="primary", use_container_width=True, key="ayp_btn_confirm_switch"):
+                        ayp_reset_session()
+                        st.session_state["active_module"] = None
+                        st.session_state["ayp_confirm_switch_module"] = False
+                        st.rerun()
+                with c_no:
+                    if st.button("Cancel", use_container_width=True, key="ayp_btn_cancel_switch"):
+                        st.session_state["ayp_confirm_switch_module"] = False
+                        st.rerun()
+            else:
+                if st.button("Switch Module 🔀", use_container_width=True, key="ayp_btn_switch_module"):
+                    st.session_state["ayp_confirm_switch_module"] = True
                     st.rerun()
-            with c_no:
-                if st.button("Cancel", use_container_width=True, key="ayp_btn_cancel_switch"):
-                    st.session_state["ayp_confirm_switch_module"] = False
-                    st.rerun()
-        else:
-            if st.button("Switch Module 🔀", use_container_width=True, key="ayp_btn_switch_module"):
-                st.session_state["ayp_confirm_switch_module"] = True
+
+            st.divider()
+
+            # Active Session Overview
+            current_stage = ayp_get_current_workflow_stage()
+            int_fname = st.session_state.get("ayp_int_tracker_name", "")
+            plhiv_fname = st.session_state.get("ayp_ayplhiv_name", "")
+            has_active = current_stage != WorkflowStage.EMPTY or bool(int_fname)
+
+            badge_color = {
+                WorkflowStage.EMPTY: "gray",
+                WorkflowStage.UPLOADED: "red",
+                WorkflowStage.PROCESSING: "red",
+                WorkflowStage.PROCESSED: "green",
+                WorkflowStage.DQA_REVIEWED: "green",
+                WorkflowStage.DASHBOARD_VIEWED: "green",
+                WorkflowStage.ANALYTICS_VIEWED: "green",
+                WorkflowStage.EXPORT_READY: "green",
+                WorkflowStage.COMPLETED: "green",
+            }.get(current_stage, "gray")
+
+            if not has_active:
+                st.info("**NO ACTIVE SESSION**\n\nUpload an AYP tracker to begin.", icon="ℹ️")
+            else:
+                st.markdown(f"**Status:** :{badge_color}[{current_stage.value.upper()}]")
+                st.markdown("**Module:** `AYP / AGYW`")
+                st.markdown("**Period:** `SEM`")
+                if int_fname:
+                    st.markdown(f"**Int Tracker:** `{int_fname[:16]}...`")
+                if plhiv_fname:
+                    st.markdown(f"**PLHIV Tracker:** `{plhiv_fname[:16]}...`")
+
+                # Display progress percentage
+                overall_pct = 100 if current_stage in (
+                    WorkflowStage.PROCESSED,
+                    WorkflowStage.DQA_REVIEWED,
+                    WorkflowStage.DASHBOARD_VIEWED,
+                    WorkflowStage.ANALYTICS_VIEWED,
+                    WorkflowStage.EXPORT_READY,
+                    WorkflowStage.COMPLETED,
+                ) else (0 if current_stage == WorkflowStage.EMPTY else 50)
+                st.markdown(f"**Progress:** `{int(overall_pct)}%`")
+
+                st.markdown("---")
+                st.markdown("**Workflow Stage:**")
+                checklist = get_workflow_checklist(current_stage)
+                for item in checklist:
+                    icon = item["icon"]
+                    title = item["title"]
+                    if icon == "✓":
+                        st.markdown(f"&nbsp;&nbsp;`{icon}` **{title}**")
+                    elif icon == "●":
+                        st.markdown(f"&nbsp;&nbsp;:{badge_color}[`{icon}` **{title}**]")
+                    else:
+                        st.markdown(f"&nbsp;&nbsp;`{icon}` <span style='color:{CHARCOAL_400}'>{title}</span>", unsafe_allow_html=True)
+
+            st.divider()
+            from ui.powerbi_widgets import render_sidebar_powerbi_launcher
+
+            render_sidebar_powerbi_launcher("ayp")
+
+            if st.button("🔄 New Session", use_container_width=True, key="ayp_new_ses_btn"):
+                ayp_reset_session()
                 st.rerun()
 
-        st.divider()
+        # Visually disable locked navigation links in the sidebar per Master Brief §4 & §5
+        workflow_page_rules = [
+            ("Processing", "processing"),
+            ("Data Quality", "data_quality"),
+            ("Dashboard", "dashboard"),
+            ("Analytics", "analytics"),
+            ("Export Reports", "exports"),
+        ]
+        locked_selectors = []
+        for p_title, file_slug in workflow_page_rules:
+            if not can_access_page(p_title, current_stage):
+                locked_selectors.append(
+                    'a[data-testid="stSidebarNavLink"]'
+                    f'[href*="{file_slug}"]:not([href*="powerbi_dashboard"])'
+                )
 
-        # Active Session Overview
-        current_stage = ayp_get_current_workflow_stage()
-        int_fname = st.session_state.get("ayp_int_tracker_name", "")
-        plhiv_fname = st.session_state.get("ayp_ayplhiv_name", "")
-        has_active = current_stage != WorkflowStage.EMPTY or bool(int_fname)
-
-        badge_color = {
-            WorkflowStage.EMPTY: "gray",
-            WorkflowStage.UPLOADED: "red",
-            WorkflowStage.PROCESSING: "red",
-            WorkflowStage.PROCESSED: "green",
-            WorkflowStage.DQA_REVIEWED: "green",
-            WorkflowStage.DASHBOARD_VIEWED: "green",
-            WorkflowStage.ANALYTICS_VIEWED: "green",
-            WorkflowStage.EXPORT_READY: "green",
-            WorkflowStage.COMPLETED: "green",
-        }.get(current_stage, "gray")
-
-        if not has_active:
-            st.info("**NO ACTIVE SESSION**\n\nUpload an AYP tracker to begin.", icon="ℹ️")
-        else:
-            st.markdown(f"**Status:** :{badge_color}[{current_stage.value.upper()}]")
-            st.markdown("**Module:** `AYP / AGYW`")
-            st.markdown("**Period:** `SEM`")
-            if int_fname:
-                st.markdown(f"**Int Tracker:** `{int_fname[:16]}...`")
-            if plhiv_fname:
-                st.markdown(f"**PLHIV Tracker:** `{plhiv_fname[:16]}...`")
-
-            # Display progress percentage
-            overall_pct = 100 if current_stage in (
-                WorkflowStage.PROCESSED,
-                WorkflowStage.DQA_REVIEWED,
-                WorkflowStage.DASHBOARD_VIEWED,
-                WorkflowStage.ANALYTICS_VIEWED,
-                WorkflowStage.EXPORT_READY,
-                WorkflowStage.COMPLETED,
-            ) else (0 if current_stage == WorkflowStage.EMPTY else 50)
-            st.markdown(f"**Progress:** `{int(overall_pct)}%`")
-
-            st.markdown("---")
-            st.markdown("**Workflow Stage:**")
-            checklist = get_workflow_checklist(current_stage)
-            for item in checklist:
-                icon = item["icon"]
-                title = item["title"]
-                if icon == "✓":
-                    st.markdown(f"&nbsp;&nbsp;`{icon}` **{title}**")
-                elif icon == "●":
-                    st.markdown(f"&nbsp;&nbsp;:{badge_color}[`{icon}` **{title}**]")
-                else:
-                    st.markdown(f"&nbsp;&nbsp;`{icon}` <span style='color:{CHARCOAL_400}'>{title}</span>", unsafe_allow_html=True)
-
-        st.divider()
-        from ui.powerbi_widgets import render_sidebar_powerbi_launcher
-
-        render_sidebar_powerbi_launcher("ayp")
-
-        if st.button("🔄 New Session", use_container_width=True, key="ayp_new_ses_btn"):
-            ayp_reset_session()
-            st.rerun()
-
-    # Visually disable locked navigation links in the sidebar per Master Brief §4 & §5
-    workflow_page_rules = [
-        ("Processing", "processing"),
-        ("Data Quality", "data_quality"),
-        ("Dashboard", "dashboard"),
-        ("Analytics", "analytics"),
-        ("Export Reports", "exports"),
-    ]
-    locked_selectors = []
-    for p_title, file_slug in workflow_page_rules:
-        if not can_access_page(p_title, current_stage):
-            locked_selectors.append(
-                'a[data-testid="stSidebarNavLink"]'
-                f'[href*="{file_slug}"]:not([href*="powerbi_dashboard"])'
+        if locked_selectors:
+            css_rules = ",\n".join(locked_selectors)
+            st.markdown(
+                f"""
+                <style>
+                {css_rules} {{
+                    opacity: 0.35 !important;
+                    pointer-events: none !important;
+                    cursor: not-allowed !important;
+                    filter: grayscale(80%) !important;
+                }}
+                </style>
+                """,
+                unsafe_allow_html=True,
             )
 
-    if locked_selectors:
-        css_rules = ",\n".join(locked_selectors)
-        st.markdown(
-            f"""
-            <style>
-            {css_rules} {{
-                opacity: 0.35 !important;
-                pointer-events: none !important;
-                cursor: not-allowed !important;
-                filter: grayscale(80%) !important;
-            }}
-            </style>
-            """,
-            unsafe_allow_html=True,
-        )
+        pg = st.navigation(pages)
+        pg.run()
 
-    pg = st.navigation(pages)
-    pg.run()
+
+if __name__ == "__main__":
+    main()

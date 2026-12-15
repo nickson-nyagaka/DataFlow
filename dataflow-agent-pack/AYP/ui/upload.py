@@ -71,6 +71,22 @@ with section_container("sec_ayp_upload"):
             )
 
     if file_int is not None:
+        from core.upload_limits import uploaded_file_size_bytes, validate_upload_size
+
+        ok_int, err_int = validate_upload_size(
+            file_int.name, uploaded_file_size_bytes(file_int)
+        )
+        if not ok_int:
+            st.error(err_int, icon="🚫")
+            st.stop()
+        if file_plhiv is not None:
+            ok_pl, err_pl = validate_upload_size(
+                file_plhiv.name, uploaded_file_size_bytes(file_plhiv)
+            )
+            if not ok_pl:
+                st.error(err_pl, icon="🚫")
+                st.stop()
+
         int_bytes = file_int.getvalue()
         int_hash = compute_hash(int_bytes)
         st.session_state["ayp_int_tracker_bytes"] = int_bytes

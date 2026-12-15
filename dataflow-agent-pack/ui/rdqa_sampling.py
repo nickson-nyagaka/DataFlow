@@ -319,6 +319,15 @@ def _render_onboarding() -> None:
     if uploaded is None:
         return
 
+    from core.upload_limits import uploaded_file_size_bytes, validate_upload_size
+
+    size_ok, size_err = validate_upload_size(
+        uploaded.name, uploaded_file_size_bytes(uploaded)
+    )
+    if not size_ok:
+        st.error(size_err, icon="🚫")
+        return
+
     file_bytes = uploaded.getvalue()
     if st.button("Process Dataset", type="primary",
                  key="rdqa_process_dataset"):
