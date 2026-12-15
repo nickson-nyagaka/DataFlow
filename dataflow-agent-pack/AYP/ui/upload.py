@@ -46,6 +46,9 @@ with section_container("sec_ayp_upload"):
     st.subheader("1. Source Data Ingestion")
     st.caption("Upload the Integrated Tracker (mandatory) and AYPLHIV Tracker (optional).")
 
+    from core.upload_limits import get_widget_max_upload_mb
+
+    _ayp_max_mb = get_widget_max_upload_mb()
     col1, col2 = st.columns(2)
 
     with col1:
@@ -57,6 +60,7 @@ with section_container("sec_ayp_upload"):
                 type=["xlsx", "xls", "xlsb", "csv"],
                 key="ayp_upload_int_file",
                 label_visibility="collapsed",
+                max_upload_size=_ayp_max_mb,
             )
 
     with col2:
@@ -68,6 +72,7 @@ with section_container("sec_ayp_upload"):
                 type=["xlsx", "xls", "xlsb", "csv"],
                 key="ayp_upload_plhiv_file",
                 label_visibility="collapsed",
+                max_upload_size=_ayp_max_mb,
             )
 
     if file_int is not None:

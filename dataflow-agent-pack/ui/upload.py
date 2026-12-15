@@ -437,12 +437,15 @@ def render_upload() -> None:
             sample_path = Path("samples/Sample_FSW_Cohort.xlsx")
             col_up, col_smp = st.columns([3, 1])
             with col_up:
+                from core.upload_limits import get_widget_max_upload_mb
+
                 uploaded_file = st.file_uploader(
                     label="Upload Register Workbook (.xlsx, .xls, .xlsb, .csv)",
                     type=["xlsx", "xls", "xlsb", "csv"],
                     help="Select the Excel workbook conforming to the Kenya KP Data Standard template.",
                     label_visibility="collapsed",
                     key="cohort_file_uploader",
+                    max_upload_size=get_widget_max_upload_mb(),
                 )
             with col_smp:
                 if sample_path.exists():
@@ -780,11 +783,14 @@ def _render_consolidated_upload_workflow() -> None:
                 for col, typ in zip(row_cols, row_slice):
                     _, full_name = typology_display[typ]
                     with col:
+                        from core.upload_limits import get_widget_max_upload_mb
+
                         uf = st.file_uploader(
                             f"{typ} Workbook *",
                             type=["xlsx", "xlsb", "xls", "xlsm"],
                             key=f"cons_upload_{typ}",
                             help=f"Upload the {full_name} ({typ}) register (.xlsx or .xlsb) with 337 Register & 72 KPLHIV columns.",
+                            max_upload_size=get_widget_max_upload_mb(),
                         )
                         if uf is not None:
                             from core.upload_limits import (

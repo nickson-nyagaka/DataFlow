@@ -307,16 +307,21 @@ def _render_powerbi_targets_fragment(ds: str, kp: str) -> None:
                 key=f"btn_dl_targets_active_{kp}",
             )
 
+    from core.upload_limits import (
+        get_widget_max_upload_mb,
+        uploaded_file_size_bytes,
+        validate_upload_size,
+    )
+
     uploaded = st.file_uploader(
         f"Upload Completed {ds} Targets Workbook (.xlsx)",
         type=["xlsx"],
         key=f"uploader_targets_{kp}",
         help=f"Must contain worksheet '{status['sheet_name']}' with the exact 7-column schema.",
+        max_upload_size=get_widget_max_upload_mb(),
     )
 
     if uploaded is not None:
-        from core.upload_limits import uploaded_file_size_bytes, validate_upload_size
-
         ok_sz, err_sz = validate_upload_size(
             uploaded.name, uploaded_file_size_bytes(uploaded)
         )

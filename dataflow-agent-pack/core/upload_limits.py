@@ -58,6 +58,18 @@ def get_max_total_upload_mb(*, env: Mapping[str, str] | None = None) -> float:
     return _env_float("DATAFLOW_CLOUD_MAX_TOTAL_MB", CLOUD_MAX_TOTAL_MB, env)
 
 
+def get_widget_max_upload_mb(*, env: Mapping[str, str] | None = None) -> int:
+    """Integer MB cap for Streamlit's ``st.file_uploader(..., max_upload_size=...)``.
+
+    Returns 20 MB on Streamlit Cloud and 150 MB on local desktop so the browser
+    upload widget itself displays the accurate limit and rejects oversized files
+    client-side before transferring them to the server.
+    """
+    if not is_cloud_environment(env):
+        return max(1, int(_env_float("DATAFLOW_LOCAL_MAX_UPLOAD_MB", LOCAL_MAX_UPLOAD_MB, env)))
+    return max(1, int(_env_float("DATAFLOW_CLOUD_MAX_XLSB_MB", CLOUD_MAX_XLSB_MB, env)))
+
+
 def uploaded_file_size_bytes(uploaded_file: Any) -> int:
     """Return uploaded file size in bytes without reading its full payload when possible."""
     size = getattr(uploaded_file, "size", None)

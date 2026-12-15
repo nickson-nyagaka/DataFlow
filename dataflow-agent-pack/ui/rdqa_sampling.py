@@ -311,15 +311,20 @@ def _render_onboarding() -> None:
             _reset_independent_state()
             st.rerun()
 
+    from core.upload_limits import (
+        get_widget_max_upload_mb,
+        uploaded_file_size_bytes,
+        validate_upload_size,
+    )
+
     uploaded = st.file_uploader(
         "Programme register file",
         type=UPLOAD_ACCEPT,
         key="rdqa_dataset_upload",
+        max_upload_size=get_widget_max_upload_mb(),
     )
     if uploaded is None:
         return
-
-    from core.upload_limits import uploaded_file_size_bytes, validate_upload_size
 
     size_ok, size_err = validate_upload_size(
         uploaded.name, uploaded_file_size_bytes(uploaded)

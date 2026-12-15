@@ -113,6 +113,7 @@ def render_multi_module_rdqa(
 
     with st.expander("1. Upload & Validate Datasets", expanded=not all_validated):
         from core.upload_limits import (
+            get_widget_max_upload_mb,
             uploaded_file_size_bytes,
             validate_total_upload_size,
             validate_upload_size,
@@ -121,6 +122,7 @@ def render_multi_module_rdqa(
         uploaded_files: dict[str, Any] = {}
         oversized = False
         size_items: list[tuple[str, int]] = []
+        widget_max_mb = get_widget_max_upload_mb()
         for mod in modules:
             existing = datasets.get(mod)
             status_lbl = (
@@ -132,6 +134,7 @@ def render_multi_module_rdqa(
                 f"{mod} register workbook{status_lbl}",
                 type=UPLOAD_ACCEPT,
                 key=f"rdqa_multi_up_{mod}",
+                max_upload_size=widget_max_mb,
             )
             if up is not None:
                 sz = uploaded_file_size_bytes(up)

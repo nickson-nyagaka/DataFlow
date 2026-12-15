@@ -85,10 +85,17 @@ def test_pipeline_cache_is_lru_bounded() -> None:
 
 
 def test_upload_size_guard_blocks_58mb_fsw_on_cloud_and_allows_safe_files() -> None:
-    from core.upload_limits import validate_total_upload_size, validate_upload_size
+    from core.upload_limits import (
+        get_widget_max_upload_mb,
+        validate_total_upload_size,
+        validate_upload_size,
+    )
 
     cloud_env = {"DATAFLOW_ENV": "cloud"}
     local_env = {"DATAFLOW_ENV": "local"}
+
+    assert get_widget_max_upload_mb(env=cloud_env) == 20
+    assert get_widget_max_upload_mb(env=local_env) == 150
 
     # 58 MB FSW .xlsb must be blocked on Cloud with actionable message
     ok, msg = validate_upload_size("FSW_National.xlsb", 58 * 1024 * 1024, env=cloud_env)
