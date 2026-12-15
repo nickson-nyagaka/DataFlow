@@ -308,11 +308,13 @@ def _render_powerbi_targets_fragment(ds: str, kp: str) -> None:
             )
 
     from core.upload_limits import (
+        UPLOAD_LIMIT_CAPTION,
         get_widget_max_upload_mb,
         uploaded_file_size_bytes,
         validate_upload_size,
     )
 
+    st.caption(UPLOAD_LIMIT_CAPTION)
     uploaded = st.file_uploader(
         f"Upload Completed {ds} Targets Workbook (.xlsx)",
         type=["xlsx"],

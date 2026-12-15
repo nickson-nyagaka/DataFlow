@@ -79,24 +79,63 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
+        st.markdown(
+            """
+            <style>
+            .df-gateway-card-body {
+                min-height: 340px;
+                display: flex;
+                flex-direction: column;
+            }
+            .df-gateway-card-title {
+                font-size: 1.25rem;
+                font-weight: 700;
+                line-height: 1.3;
+                min-height: 3.3rem;
+                margin: 0 0 0.5rem 0;
+            }
+            .df-gateway-card-sub {
+                font-size: 0.92rem;
+                line-height: 1.4;
+                min-height: 2.6rem;
+                margin: 0 0 0.65rem 0;
+            }
+            .df-gateway-card-list {
+                margin: 0 0 0.75rem 1.15rem;
+                padding: 0;
+                font-size: 0.92rem;
+                line-height: 1.5;
+            }
+            .df-gateway-card-list li {
+                margin-bottom: 0.35rem;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
         with section_container("sec_module_chooser"):
             st.subheader("Select Program Module to Launch")
             st.caption("Choose population module you want to work on.")
 
-            col1, col2, col3 = st.columns(3)
+            col1, col2, col3 = st.columns(3, gap="medium")
 
             with col1:
                 with card_container("card_choose_kp"):
-                    st.markdown("### 👥 Key Populations (KP)")
                     st.markdown(
                         """
-                        **Target Cohorts:** FSW, MSM, PWID, TG, VP.
-
-                        - Full Global Fund Kenya KP register parsing.
-                        - Clinical encounter validation & KPLHIV cascades.
-                        - Quarterly (Q1/Q2) and Semi-Annual (SEM) reporting cycles.
-                        - Individual typology OR 5-dataset Multi-Typology Consolidation.
-                        """
+                        <div class="df-gateway-card-body">
+                            <div class="df-gateway-card-title">👥 Key Populations (KP)</div>
+                            <p class="df-gateway-card-sub"><strong>Target Cohorts:</strong> FSW, MSM, PWID, TG, VP.</p>
+                            <ul class="df-gateway-card-list">
+                                <li>Full Global Fund Kenya KP register parsing.</li>
+                                <li>Clinical encounter validation &amp; KPLHIV cascades.</li>
+                                <li>Quarterly (Q1/Q2) and Semi-Annual (SEM) reporting cycles.</li>
+                                <li>Individual typology OR 5-dataset Multi-Typology Consolidation.</li>
+                            </ul>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
                     )
                     if st.button("Launch Key Populations Module ➡️", type="primary", use_container_width=True, key="btn_launch_kp"):
                         st.session_state["active_module"] = "KP"
@@ -105,16 +144,20 @@ def main() -> None:
 
             with col2:
                 with card_container("card_choose_ayp"):
-                    st.markdown("### 🌸 Adolescents & Young People (AYP / AGYW)")
                     st.markdown(
                         """
-                        **Target Cohorts:** Adolescents & Young People, AGYW.
-
-                        - Dual-tracker ingestion: Integrated Tracker & AYPLHIV.
-                        - Defined Package, HTS, PrEP, and SRH service derivation.
-                        - Full AGYW 3-indicator demographic disaggregated pivot.
-                        - Standalone flat SR summary export with dynamic formulas.
-                        """
+                        <div class="df-gateway-card-body">
+                            <div class="df-gateway-card-title">🌸 Adolescents &amp; Young People (AYP / AGYW)</div>
+                            <p class="df-gateway-card-sub"><strong>Target Cohorts:</strong> Adolescents &amp; Young People, AGYW.</p>
+                            <ul class="df-gateway-card-list">
+                                <li>Dual-tracker ingestion: Integrated Tracker &amp; AYPLHIV.</li>
+                                <li>Defined Package, HTS, PrEP, and SRH service derivation.</li>
+                                <li>Full AGYW 3-indicator demographic disaggregated pivot.</li>
+                                <li>Standalone flat SR summary export with dynamic formulas.</li>
+                            </ul>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
                     )
                     if st.button("Launch AYP / AGYW Module ➡️", type="primary", use_container_width=True, key="btn_launch_ayp"):
                         st.session_state["active_module"] = "AYP"
@@ -122,26 +165,24 @@ def main() -> None:
 
             with col3:
                 with card_container("card_choose_rdqa"):
-                    st.markdown("### 🧪 RDQA Sampling")
                     st.markdown(
                         """
-                        **Programme Verification & Rapid Data Quality Assessment.**
-
-                        - Independent typology-first workflow (FSW, MSM, PWID, TG, FFX, Truckers).
-                        - Stratified sampling by Peer Educator with reproducible seeds.
-                        - Manual selection, locked sample versions & integrity checks.
-                        - Quarterly indicator verification (HTS, HE, STI, CD, TB, NSP, PrEP).
-                        - Excel export in the approved RDQA template format.
-                        """
+                        <div class="df-gateway-card-body">
+                            <div class="df-gateway-card-title">🧪 RDQA Sampling</div>
+                            <p class="df-gateway-card-sub"><strong>Programme Verification &amp; Rapid Data Quality Assessment.</strong></p>
+                            <ul class="df-gateway-card-list">
+                                <li>Independent typology-first &amp; multi-module workflow (FSW, MSM, PWID, TG, AGYW, VP).</li>
+                                <li>Stratified PE cluster sampling &amp; manual AG Grid selection.</li>
+                                <li>Locked sample versions, integrity checks &amp; indicator verification.</li>
+                                <li>Automated RDQA template &amp; sampled dataset Excel exports.</li>
+                            </ul>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
                     )
                     if st.button("Launch RDQA Sampling ➡️", type="primary", use_container_width=True, key="btn_launch_rdqa"):
                         st.session_state["active_module"] = "RDQA"
                         st.rerun()
-
-        with section_container("sec_gateway_powerbi"):
-            from ui.powerbi_widgets import render_gateway_powerbi_section
-
-            render_gateway_powerbi_section()
 
         st.markdown(footer_html(), unsafe_allow_html=True)
         st.stop()

@@ -26,6 +26,8 @@ CLOUD_MAX_OTHER_MB = 25.0
 CLOUD_MAX_TOTAL_MB = 30.0
 LOCAL_MAX_UPLOAD_MB = 150.0
 
+UPLOAD_LIMIT_CAPTION = "Upload limit: **20 MB** online | **150 MB** localhost"
+
 
 def _env_float(name: str, default: float, env: Mapping[str, str] | None = None) -> float:
     src = env if env is not None else os.environ
@@ -109,12 +111,14 @@ def validate_upload_size(
         f"**File Too Large for {env_label} (`{file_name}` — {size_mb:.1f} MB)**\n\n"
         f"The maximum supported file size for `{ext}` files on {env_label} is "
         f"**{limit_mb:.0f} MB** to prevent out-of-memory crashes.\n\n"
-        "**How to reduce the file size before uploading:**\n"
-        "1. **Split the register** by Region, County, or Implementing Partner (SR) into smaller workbooks "
-        f"(each under **{limit_mb:.0f} MB**).\n"
-        "2. **Remove unused trailing blank rows/columns** and extra worksheets not required by DataFlow.\n"
-        "3. If uploading an `.xlsx` file, save it as **Excel Binary Workbook (`.xlsb`)** to shrink file size.\n"
-        "4. For very large national consolidated registers, run DataFlow on a **local desktop workstation**."
+        "**How to reduce your file size without losing data:**\n"
+        "1. **Save as Excel Binary Workbook (`.xlsb`)**: in Excel click *File → Save As → Excel Binary Workbook (`*.xlsb`)* (often cuts `.xlsx` size by 50–75%).\n"
+        "2. **Delete empty 'ghost' rows below the last record**: press `Ctrl + End` — if Excel jumps far below your last client row, select all blank rows below it, right-click → *Delete*, and save.\n"
+        "3. **Convert formulas to values**: copy the data range and use *Paste Special → Values*.\n"
+        "4. **Clear Conditional Formatting & excess formatting**: *Home → Conditional Formatting → Clear Rules from Entire Sheet*.\n"
+        "5. **Remove PivotTable caches, embedded charts, images, comments, and extra worksheets** not required by DataFlow.\n"
+        "6. **Split the register** by Region, County, or Implementing Partner (SR) into smaller files "
+        f"(each under **{limit_mb:.0f} MB**), or run the full national register on **local desktop DataFlow** (150 MB limit)."
     )
     return False, msg
 

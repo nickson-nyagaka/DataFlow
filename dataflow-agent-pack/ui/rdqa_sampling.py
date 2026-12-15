@@ -312,11 +312,13 @@ def _render_onboarding() -> None:
             st.rerun()
 
     from core.upload_limits import (
+        UPLOAD_LIMIT_CAPTION,
         get_widget_max_upload_mb,
         uploaded_file_size_bytes,
         validate_upload_size,
     )
 
+    st.caption(UPLOAD_LIMIT_CAPTION)
     uploaded = st.file_uploader(
         "Programme register file",
         type=UPLOAD_ACCEPT,

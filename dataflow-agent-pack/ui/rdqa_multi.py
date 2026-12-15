@@ -74,6 +74,32 @@ def _fresh_module_state(population: str, file_hash: str) -> dict[str, Any]:
     }
 
 
+def _remove_module_from_multi(multi: dict[str, Any], mod: str) -> bool:
+    """Remove a single typology from an active multi-module workflow without losing others.
+
+    Returns True if modules remain, or False if the last module was removed.
+    """
+    modules: list[str] = list(multi.get("modules") or [])
+    if mod not in modules:
+        return bool(modules)
+    removed_idx = modules.index(mod)
+    modules.remove(mod)
+    multi["modules"] = modules
+    multi.get("datasets", {}).pop(mod, None)
+    multi.get("states", {}).pop(mod, None)
+    exp_cache = multi.get("export_cache")
+    if isinstance(exp_cache, dict):
+        exp_cache.pop(mod, None)
+        exp_cache.pop("_master", None)
+    if not modules:
+        return False
+    cur_idx = int(multi.get("active_idx", 0))
+    if removed_idx < cur_idx:
+        cur_idx -= 1
+    multi["active_idx"] = max(0, min(cur_idx, len(modules) - 1))
+    return True
+
+
 def render_multi_module_rdqa(
     *,
     ingest_fn: Any,
@@ -100,9 +126,24 @@ def render_multi_module_rdqa(
         f"**Multi-Module SR Workflow** — Selected modules (in order): "
         f"`{' → '.join(modules)}`"
     )
-    if st.button("← Back to typology selection", key="rdqa_multi_back"):
-        st.session_state["rdqa_multi"] = None
-        st.rerun()
+    top_cols = st.columns([2] + [1] * len(modules))
+    with top_cols[0]:
+        if st.button("← Back to typology selection", key="rdqa_multi_back"):
+            st.session_state["rdqa_multi"] = None
+            st.rerun()
+    for idx_m, mod in enumerate(modules):
+        with top_cols[idx_m + 1]:
+            if st.button(
+                f"✕ {mod}",
+                key=f"rdqa_multi_cancel_top_{mod}",
+                help=f"Remove {mod} from this multi-module session without losing other datasets",
+                use_container_width=True,
+            ):
+                still_has = _remove_module_from_multi(multi, mod)
+                st.session_state.pop(f"rdqa_multi_up_{mod}", None)
+                if not still_has:
+                    st.session_state["rdqa_multi"] = None
+                st.rerun()
 
     # =========================================================================
     # STAGE 1: Upload & Validate datasets for all selected modules
@@ -113,12 +154,14 @@ def render_multi_module_rdqa(
 
     with st.expander("1. Upload & Validate Datasets", expanded=not all_validated):
         from core.upload_limits import (
+            UPLOAD_LIMIT_CAPTION,
             get_widget_max_upload_mb,
             uploaded_file_size_bytes,
             validate_total_upload_size,
             validate_upload_size,
         )
 
+        st.caption(UPLOAD_LIMIT_CAPTION)
         uploaded_files: dict[str, Any] = {}
         oversized = False
         size_items: list[tuple[str, int]] = []

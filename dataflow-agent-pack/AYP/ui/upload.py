@@ -1,4 +1,4 @@
-"""AYP Module - Stage 1: Upload & Pre-Flight Validation Page."""
+ously"""AYP Module - Stage 1: Upload & Pre-Flight Validation Page."""
 
 from __future__ import annotations
 
@@ -46,8 +46,9 @@ with section_container("sec_ayp_upload"):
     st.subheader("1. Source Data Ingestion")
     st.caption("Upload the Integrated Tracker (mandatory) and AYPLHIV Tracker (optional).")
 
-    from core.upload_limits import get_widget_max_upload_mb
+    from core.upload_limits import UPLOAD_LIMIT_CAPTION, get_widget_max_upload_mb
 
+    st.caption(UPLOAD_LIMIT_CAPTION)
     _ayp_max_mb = get_widget_max_upload_mb()
     col1, col2 = st.columns(2)
 
