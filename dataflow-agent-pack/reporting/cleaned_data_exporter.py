@@ -90,6 +90,8 @@ def iter_sheet_xml_row_chunks(
     df: pd.DataFrame,
     mask_identifiers: bool = False,
     batch_size: int = 2000,
+    start_row: int = 2,
+    cell_style_token: str = "",
 ):
     """Yields UTF-8 encoded OpenXML <row> chunks without materializing the full sheet in RAM."""
     data = apply_identifier_masking(df) if mask_identifiers else df
@@ -123,7 +125,8 @@ def iter_sheet_xml_row_chunks(
     col_count = len(cols)
     col_range = range(col_count)
 
-    for r_idx, row in enumerate(data.itertuples(index=False, name=None), start=2):
+    s_attr = cell_style_token
+    for r_idx, row in enumerate(data.itertuples(index=False, name=None), start=start_row):
         r_str = str_t(r_idx)
         row_parts = [f'<row r="{r_str}">']
         append_part = row_parts.append
@@ -135,16 +138,16 @@ def iter_sheet_xml_row_chunks(
             col_let = col_letters[c_idx]
 
             if kind == 0:
-                append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{val}</v></c>')
             elif kind == 1:
                 if val != val:
                     continue
                 if isinstance(val, (int_t, float_t)) and val.is_integer():
-                    append_part(f'<c r="{col_let}{r_str}" t="n"><v>{int_t(val)}</v></c>')
+                    append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{int_t(val)}</v></c>')
                 else:
-                    append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                    append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{val}</v></c>')
             elif kind == 2:
-                append_part(f'<c r="{col_let}{r_str}" t="b"><v>{1 if val else 0}</v></c>')
+                append_part(f'<c r="{col_let}{r_str}"{s_attr} t="b"><v>{1 if val else 0}</v></c>')
             else:
                 vt = type_(val)
                 if vt is str_t:
@@ -160,38 +163,38 @@ def iter_sheet_xml_row_chunks(
                         or ctrl_re.search(s)
                     ):
                         s = xml_escape(s)
-                    append_part(f'<c r="{col_let}{r_str}" t="inlineStr"><is><t>{s}</t></is></c>')
+                    append_part(f'<c r="{col_let}{r_str}"{s_attr} t="inlineStr"><is><t>{s}</t></is></c>')
                 elif vt is int_t:
-                    append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                    append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{val}</v></c>')
                 elif vt is float_t:
                     if val != val:
                         continue
                     if val.is_integer():
-                        append_part(f'<c r="{col_let}{r_str}" t="n"><v>{int_t(val)}</v></c>')
+                        append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{int_t(val)}</v></c>')
                     else:
-                        append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                        append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{val}</v></c>')
                 elif vt is bool_t:
-                    append_part(f'<c r="{col_let}{r_str}" t="b"><v>{1 if val else 0}</v></c>')
+                    append_part(f'<c r="{col_let}{r_str}"{s_attr} t="b"><v>{1 if val else 0}</v></c>')
                 elif isinstance(val, np_int):
-                    append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                    append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{val}</v></c>')
                 elif isinstance(val, np_float):
                     if val != val:
                         continue
                     if val.is_integer():
-                        append_part(f'<c r="{col_let}{r_str}" t="n"><v>{int_t(val)}</v></c>')
+                        append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{int_t(val)}</v></c>')
                     else:
-                        append_part(f'<c r="{col_let}{r_str}" t="n"><v>{val}</v></c>')
+                        append_part(f'<c r="{col_let}{r_str}"{s_attr} t="n"><v>{val}</v></c>')
                 elif isinstance(val, ts_types):
                     s = val.isoformat() if hasattr(val, "isoformat") else str_t(val)
                     if "T00:00:00" in s:
                         s = s.split("T")[0]
-                    append_part(f'<c r="{col_let}{r_str}" t="inlineStr"><is><t>{s}</t></is></c>')
+                    append_part(f'<c r="{col_let}{r_str}"{s_attr} t="inlineStr"><is><t>{s}</t></is></c>')
                 else:
                     s = str_t(val).strip()
                     if s in skip_strs:
                         continue
                     s_esc = xml_escape(s)
-                    append_part(f'<c r="{col_let}{r_str}" t="inlineStr"><is><t>{s_esc}</t></is></c>')
+                    append_part(f'<c r="{col_let}{r_str}"{s_attr} t="inlineStr"><is><t>{s_esc}</t></is></c>')
 
         append_part("</row>")
         batch.append("".join(row_parts))
@@ -208,15 +211,22 @@ def write_sheet_xml_rows_to_file(
     df: pd.DataFrame,
     dest_path: Path | str,
     mask_identifiers: bool = False,
+    start_row: int = 2,
+    cell_style_token: str = "",
 ) -> tuple[int, str]:
     """Streams OpenXML row elements directly to disk to avoid multi-GB RAM spikes."""
     ncols = len(df.columns)
-    total_rows = len(df) + 1
+    total_rows = len(df) + max(1, start_row - 1)
     last_col_letter = get_column_letter(ncols) if ncols > 0 else "A"
     p = Path(dest_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "wb") as fh:
-        for chunk in iter_sheet_xml_row_chunks(df, mask_identifiers=mask_identifiers):
+        for chunk in iter_sheet_xml_row_chunks(
+            df,
+            mask_identifiers=mask_identifiers,
+            start_row=start_row,
+            cell_style_token=cell_style_token,
+        ):
             fh.write(chunk)
     return total_rows, last_col_letter
 
@@ -315,6 +325,22 @@ def inject_sheets_xml_bytes(
 
                 xml_rows_path: Path | None = spec.get("xml_rows_path")
                 if xml_rows_path is not None:
+                    proto_row = spec.get("prototype_style_row")
+                    body_style_attr = b""
+                    if proto_row is not None:
+                        proto_re = re.compile(
+                            rf'<row r="{int(proto_row)}"[^>]*>.*?</row>'.encode("ascii"),
+                            re.DOTALL,
+                        )
+                        m_proto = proto_re.search(orig_sheet_xml)
+                        if m_proto:
+                            m_s = re.search(rb'<c\b[^>]*\bs="(\d+)"', m_proto.group(0))
+                            if m_s:
+                                body_style_attr = b' s="' + m_s.group(1) + b'"'
+                            orig_sheet_xml = (
+                                orig_sheet_xml[: m_proto.start()]
+                                + orig_sheet_xml[m_proto.end() :]
+                            )
                     pos = orig_sheet_xml.find(b"</sheetData>")
                     if pos == -1:
                         raise ValueError(f"</sheetData> tag not found in {item.filename}")
@@ -324,12 +350,25 @@ def inject_sheets_xml_bytes(
                     force_z64 = (len(prefix) + payload_size + len(suffix)) > 1_500_000_000
                     with zout.open(item.filename, "w", force_zip64=force_z64) as fout:
                         fout.write(prefix)
+                        token = b"@@BODY_S@@"
+                        keep_tail = len(token) - 1
+                        carry = b""
                         with open(xml_rows_path, "rb") as fin:
                             while True:
-                                chunk = fin.read(1_048_576)
-                                if not chunk:
+                                raw_chunk = fin.read(1_048_576)
+                                if not raw_chunk:
                                     break
-                                fout.write(chunk)
+                                if proto_row is not None:
+                                    buf = (carry + raw_chunk).replace(token, body_style_attr)
+                                    if len(buf) > keep_tail:
+                                        emit, carry = buf[:-keep_tail], buf[-keep_tail:]
+                                        fout.write(emit)
+                                    else:
+                                        carry = buf
+                                else:
+                                    fout.write(raw_chunk)
+                        if carry:
+                            fout.write(carry.replace(token, body_style_attr))
                         fout.write(suffix)
                     continue
 

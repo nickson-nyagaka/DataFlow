@@ -309,53 +309,10 @@ def render_exports() -> None:
                 st.session_state[bundle_key] = (period_summary_df, new_package_paths, period_disp)
                 st.rerun()
 
-    # 5. Download Options
-    st.subheader("2. Primary Export Packages")
-
     master_file = existing_file_path(master_path)
-    zip_file = existing_file_path(zip_path)
 
-    col_master, col_zip = st.columns(2)
-
-    with col_master:
-        if master_file is not None:
-            render_deferred_download_button(
-                label="📘 Download Master Excel Package (.xlsx)",
-                file_path=master_file,
-                file_name=master_file.name,
-                button_type="primary",
-                help_text="Consolidated all-in-one reporting package containing Summary, Cleaned Cohort, Cleaned KPLHIV, DQA Exceptions, and KPI Disaggregations.",
-            )
-            st.caption(f"Ready on disk: `{master_file.name}` ({format_file_size(master_file)})")
-        else:
-            st.button(
-                f"📘 Generate {selected_period} Package Above to Download Master Excel",
-                disabled=True,
-                use_container_width=True,
-            )
-
-    with col_zip:
-        if zip_file is not None:
-            render_deferred_download_button(
-                label="🗜️ Download Modular ZIP Archive (.zip)",
-                file_path=zip_file,
-                file_name=zip_file.name,
-                mime=ZIP_MIME,
-                button_type="secondary",
-                help_text="ZIP archive containing individual standalone workbooks for each reporting module.",
-            )
-            st.caption(f"Ready on disk: `{zip_file.name}` ({format_file_size(zip_file)})")
-        else:
-            st.button(
-                f"🗜️ Generate {selected_period} Package Above to Download ZIP",
-                disabled=True,
-                use_container_width=True,
-            )
-
-    st.divider()
-
-    # 6. Individual Component Downloads
-    st.subheader("3. Individual Component Downloads")
+    # 5. Individual Component Downloads
+    st.subheader("2. Individual Component Downloads")
     st.caption("Individual workbooks for targeted facility review.")
 
     c1, c2 = st.columns(2)
@@ -437,9 +394,9 @@ def render_exports() -> None:
     with cc2:
         if master_file is not None:
             render_deferred_download_button(
-                label="Download Cleaned KPLHIV (from Master) 📥",
+                label="Download Master Register (.xlsx) 📥",
                 file_path=master_file,
-                file_name=f"Cleaned_KPLHIV_{export_file_label}_{selected_period}.xlsx",
+                file_name=f"Master_Register_{export_file_label}_{selected_period}.xlsx",
                 key="btn_clean_kp_master",
             )
 

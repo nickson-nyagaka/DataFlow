@@ -26,6 +26,13 @@ from reporting.cleaned_data_exporter import (
 from reporting.dqa_exporter import export_dqa_exceptions_sheet, generate_dqa_xml_rows
 from reporting.excel_exporter import export_age_sex_disaggregation_sheet, export_summary_sheet
 from reporting.summary_builder import build_export_summary
+from reporting.template_exporter import (
+    DEFAULT_KP_TEMPLATE,
+    copy_template_sheet_headers,
+    export_kp_cleaned_workbook,
+    normalize_export_dates,
+    project_kp_dataframe_to_template,
+)
 from reporting.template_manager import ExcelTemplateConfig, get_template_manager
 
 
@@ -364,7 +371,7 @@ def build_reporting_package(
             is_large = total_reg_rows > 501
 
     if register_xml_bytes is None and register_xml_path is None:
-        export_register = deduplicate_register_by_uic(cleaned_register)
+        export_register = normalize_export_dates(deduplicate_register_by_uic(cleaned_register))
         is_large = len(export_register) > 500
         if is_large:
             if len(export_register) > 10_000:
@@ -385,18 +392,23 @@ def build_reporting_package(
                     last_reg_col,
                 )
 
+    export_kplhiv = (
+        normalize_export_dates(deduplicate_register_by_uic(cleaned_kplhiv))
+        if cleaned_kplhiv is not None
+        else cleaned_kplhiv
+    )
     kp_xml_bytes: bytes | None = None
     total_kp_rows: int | None = None
     last_kp_col: str | None = None
-    is_kp_large = cleaned_kplhiv is not None and len(cleaned_kplhiv) > 500
+    is_kp_large = export_kplhiv is not None and len(export_kplhiv) > 500
     if is_kp_large:
-        kp_meta = {**base_meta, "kp_sig": _frame_cache_signature(cleaned_kplhiv)}
+        kp_meta = {**base_meta, "kp_sig": _frame_cache_signature(export_kplhiv)}
         cached_kp = _load_xml_cache(static_cache_dir, "kplhiv", kp_meta)
         if cached_kp is not None:
             kp_xml_bytes, total_kp_rows, last_kp_col = cached_kp
         else:
             kp_xml_bytes, total_kp_rows, last_kp_col = generate_sheet_xml_rows(
-                cleaned_kplhiv, mask_identifiers=mask_identifiers
+                export_kplhiv, mask_identifiers=mask_identifiers
             )
             _save_xml_cache(
                 static_cache_dir,
@@ -438,25 +450,105 @@ def build_reporting_package(
     # Tab 1: Summary
     export_summary_sheet(master_wb, sheet_name, summary_df, layout, config=manager)
 
-    # Tab 2: Cleaned Register
-    export_dataframe_sheet(
-        master_wb,
-        "Cleaned Register",
-        export_register,
-        mask_identifiers=mask_identifiers,
-        config=manager,
-        header_only=is_large,
-    )
+    # Tab 2: Cleaned Register (official KP_TEMPLATE.xlsx layout when schema matches)
+    master_reg_tpl_xml: Path | None = None
+    master_kp_tpl_xml: Path | None = None
+    master_reg_tpl_spec: dict[str, Any] | None = None
+    master_kp_tpl_spec: dict[str, Any] | None = None
 
-    # Tab 3: Cleaned KPLHIV
-    export_dataframe_sheet(
-        master_wb,
-        "Cleaned KPLHIV",
-        cleaned_kplhiv,
-        mask_identifiers=mask_identifiers,
-        config=manager,
-        header_only=is_kp_large,
-    )
+    use_kp_tpl_master = False
+    if DEFAULT_KP_TEMPLATE.is_file() and export_register is not None and len(export_register.columns) >= 10:
+        tpl_reg_hdrs = copy_template_sheet_headers(
+            master_wb, "Cleaned Register", DEFAULT_KP_TEMPLATE, "Register", 3
+        )
+        if tpl_reg_hdrs is not None:
+            proj_reg, reg_matched = project_kp_dataframe_to_template(
+                export_register,
+                tpl_reg_hdrs,
+                is_kp_register=True,
+                mask_identifiers=mask_identifiers,
+                deduplicate_uic=True,
+            )
+            if reg_matched >= 10:
+                use_kp_tpl_master = True
+                from reporting.template_exporter import _autofit_template_sheet
+
+                _autofit_template_sheet(master_wb["Cleaned Register"], 3, proj_reg)
+                master_reg_tpl_xml = out_dir / f".master_reg_tpl_{file_tag}.xml"
+                m_reg_rows, m_reg_col = write_sheet_xml_rows_to_file(
+                    proj_reg,
+                    master_reg_tpl_xml,
+                    mask_identifiers=False,
+                    start_row=4,
+                    cell_style_token="@@BODY_S@@",
+                )
+                master_reg_tpl_spec = {
+                    "xml_rows_path": master_reg_tpl_xml,
+                    "total_rows": m_reg_rows,
+                    "last_col_letter": m_reg_col,
+                    "resolve_styles": False,
+                    "prototype_style_row": 4,
+                }
+            else:
+                del master_wb["Cleaned Register"]
+
+    if not use_kp_tpl_master:
+        export_dataframe_sheet(
+            master_wb,
+            "Cleaned Register",
+            export_register,
+            mask_identifiers=mask_identifiers,
+            config=manager,
+            header_only=is_large,
+        )
+
+    # Tab 3: Cleaned KPLHIV (official KP_TEMPLATE.xlsx layout when schema matches)
+    use_kp_kplhiv_tpl = False
+    if use_kp_tpl_master and DEFAULT_KP_TEMPLATE.is_file():
+        tpl_kp_hdrs = copy_template_sheet_headers(
+            master_wb, "Cleaned KPLHIV", DEFAULT_KP_TEMPLATE, "KPLHIV", 3
+        )
+        if tpl_kp_hdrs is not None:
+            use_kp_kplhiv_tpl = True
+            if export_kplhiv is not None and not export_kplhiv.empty:
+                proj_kp, _ = project_kp_dataframe_to_template(
+                    export_kplhiv,
+                    tpl_kp_hdrs,
+                    is_kp_register=False,
+                    mask_identifiers=mask_identifiers,
+                    deduplicate_uic=True,
+                )
+                from reporting.template_exporter import _autofit_template_sheet
+
+                _autofit_template_sheet(master_wb["Cleaned KPLHIV"], 3, proj_kp)
+                master_kp_tpl_xml = out_dir / f".master_kp_tpl_{file_tag}.xml"
+                m_kp_rows, m_kp_col = write_sheet_xml_rows_to_file(
+                    proj_kp,
+                    master_kp_tpl_xml,
+                    mask_identifiers=False,
+                    start_row=4,
+                    cell_style_token="@@BODY_S@@",
+                )
+                master_kp_tpl_spec = {
+                    "xml_rows_path": master_kp_tpl_xml,
+                    "total_rows": m_kp_rows,
+                    "last_col_letter": m_kp_col,
+                    "resolve_styles": False,
+                    "prototype_style_row": 4,
+                }
+            else:
+                # Empty KPLHIV sheet: remove prototype row so only Rows 1-3 headers remain
+                master_wb["Cleaned KPLHIV"].delete_rows(4, 1)
+
+    if not use_kp_kplhiv_tpl:
+        export_dataframe_sheet(
+            master_wb,
+            "Cleaned KPLHIV",
+            export_kplhiv,
+            mask_identifiers=mask_identifiers,
+            config=manager,
+            header_only=is_kp_large,
+        )
 
     # Tab 4: DQA Exceptions
     export_dqa_exceptions_sheet(
@@ -529,7 +621,9 @@ def build_reporting_package(
             pass
 
     master_injections: dict[str, dict[str, Any]] = {}
-    if is_large and (register_xml_bytes is not None or register_xml_path is not None):
+    if master_reg_tpl_spec is not None:
+        master_injections["Cleaned Register"] = master_reg_tpl_spec
+    elif is_large and (register_xml_bytes is not None or register_xml_path is not None):
         reg_spec: dict[str, Any] = {
             "total_rows": total_reg_rows,
             "last_col_letter": last_reg_col,
@@ -540,7 +634,9 @@ def build_reporting_package(
         else:
             reg_spec["xml_rows_bytes"] = register_xml_bytes
         master_injections["Cleaned Register"] = reg_spec
-    if is_kp_large and kp_xml_bytes is not None:
+    if master_kp_tpl_spec is not None:
+        master_injections["Cleaned KPLHIV"] = master_kp_tpl_spec
+    elif is_kp_large and kp_xml_bytes is not None:
         master_injections["Cleaned KPLHIV"] = {
             "xml_rows_bytes": kp_xml_bytes,
             "total_rows": total_kp_rows,
@@ -559,7 +655,16 @@ def build_reporting_package(
     reuse_cleaned = _static_artifact_valid(cleaned_data_path)
     cleaned_injections: dict[str, dict[str, Any]] = {}
     if not reuse_cleaned:
-        if (is_large and (register_xml_bytes is not None or register_xml_path is not None)) or (
+        wrote_kp_tpl = export_kp_cleaned_workbook(
+            cleaned_data_path,
+            export_register,
+            export_kplhiv,
+            mask_identifiers=mask_identifiers,
+            deduplicate_uic=True,
+        )
+        if wrote_kp_tpl:
+            _write_static_meta(cleaned_data_path)
+        elif (is_large and (register_xml_bytes is not None or register_xml_path is not None)) or (
             is_kp_large and kp_xml_bytes is not None
         ):
             cleaned_wb = openpyxl.Workbook()
@@ -576,7 +681,7 @@ def build_reporting_package(
             export_dataframe_sheet(
                 cleaned_wb,
                 "Cleaned KPLHIV",
-                cleaned_kplhiv,
+                export_kplhiv,
                 mask_identifiers=mask_identifiers,
                 config=manager,
                 header_only=is_kp_large,
@@ -600,7 +705,7 @@ def build_reporting_package(
             export_dataframe_sheet(
                 cleaned_wb,
                 "Cleaned KPLHIV",
-                cleaned_kplhiv,
+                export_kplhiv,
                 mask_identifiers=mask_identifiers,
                 config=manager,
             )
@@ -655,11 +760,12 @@ def build_reporting_package(
                     for fut in futures:
                         fut.result()
         finally:
-            if register_xml_path is not None:
-                try:
-                    register_xml_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            for _tmp_xml in (register_xml_path, master_reg_tpl_xml, master_kp_tpl_xml):
+                if _tmp_xml is not None:
+                    try:
+                        _tmp_xml.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
         if cleaned_injections:
             _write_static_meta(cleaned_data_path)

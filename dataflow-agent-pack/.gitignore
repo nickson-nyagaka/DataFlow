@@ -39,6 +39,8 @@ private_data/
 !tests/synthetic/fixtures/**/*
 !rdqa/templates/RDQA Template.xlsx
 !rdqa/templates/KP_TEMPLATE.xlsx
+!rdqa/templates/AGYW Template.xlsx
+!rdqa/templates/AYPLHIV Template.xlsx
 
 # Streamlit secrets (STRICT: Never commit)
 .streamlit/secrets.toml

@@ -113,7 +113,7 @@ with section_container("sec_ayp_exports_downloads"):
 
         with card_container("card_export_zip"):
             st.markdown("#### 📦 Consolidated Reporting Package")
-            st.caption("All-in-one ZIP archive containing all workbooks and exception audits.")
+            st.caption("All-in-one ZIP archive containing all summaries, cleaned templates, and exception audits.")
             zip_file = existing_file_path(paths.get("master_zip"))
             if zip_file is not None:
                 render_deferred_download_button(
@@ -124,6 +124,46 @@ with section_container("sec_ayp_exports_downloads"):
                     key="ayp_dl_zip_btn",
                 )
                 st.caption(f"Ready on disk: `{zip_file.name}` ({format_file_size(zip_file)})")
+
+    cleaned_int_file = existing_file_path(paths.get("cleaned_int_tracker"))
+    cleaned_plhiv_file = existing_file_path(paths.get("cleaned_ayplhiv"))
+    if cleaned_int_file is not None or cleaned_plhiv_file is not None:
+        st.markdown("#### 🧹 Cleaned Cohort Workbooks (Official Template Format • DD/MM/YYYY Dates)")
+        c_cl1, c_cl2 = st.columns(2)
+        with c_cl1:
+            if cleaned_int_file is not None:
+                with card_container("card_export_cleaned_int"):
+                    st.markdown("#### 📋 Cleaned AGYW Integrated Tracker")
+                    st.caption(
+                        "Cleaned Int_Tracker records formatted in the official 55-column AGYW Template "
+                        "with standardized DD/MM/YYYY dates."
+                    )
+                    render_deferred_download_button(
+                        label="Download Cleaned AGYW Tracker (.xlsx) 📥",
+                        file_path=cleaned_int_file,
+                        file_name="Cleaned_AGYW_Int_Tracker.xlsx",
+                        key="ayp_dl_cleaned_int_btn",
+                    )
+                    st.caption(
+                        f"Ready on disk: `{cleaned_int_file.name}` ({format_file_size(cleaned_int_file)})"
+                    )
+        with c_cl2:
+            if cleaned_plhiv_file is not None:
+                with card_container("card_export_cleaned_plhiv"):
+                    st.markdown("#### 🩺 Cleaned AYPLHIV Tracker")
+                    st.caption(
+                        "Cleaned AYPLHIV records formatted in the official 120-column AYPLHIV Template "
+                        "with standardized DD/MM/YYYY dates."
+                    )
+                    render_deferred_download_button(
+                        label="Download Cleaned AYPLHIV Tracker (.xlsx) 📥",
+                        file_path=cleaned_plhiv_file,
+                        file_name="Cleaned_AYPLHIV_Tracker.xlsx",
+                        key="ayp_dl_cleaned_plhiv_btn",
+                    )
+                    st.caption(
+                        f"Ready on disk: `{cleaned_plhiv_file.name}` ({format_file_size(cleaned_plhiv_file)})"
+                    )
 
 with section_container("sec_ayp_powerbi_publish"):
     render_powerbi_publish_section("AGYW", res, key_prefix="ayp_exports")

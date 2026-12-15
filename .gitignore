@@ -40,6 +40,8 @@ private_data/
 !tests/synthetic/fixtures/**/*
 !dataflow-agent-pack/rdqa/templates/RDQA Template.xlsx
 !dataflow-agent-pack/rdqa/templates/KP_TEMPLATE.xlsx
+!dataflow-agent-pack/rdqa/templates/AGYW Template.xlsx
+!dataflow-agent-pack/rdqa/templates/AYPLHIV Template.xlsx
 !rdqa/templates/RDQA Template.xlsx
 
 # Streamlit secrets (STRICT: Never commit)

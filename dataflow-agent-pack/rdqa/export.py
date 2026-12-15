@@ -608,18 +608,32 @@ def write_sampled_dataset(
     out = Path(path)
     pop_upper = str(population or "").strip().upper()
 
+    from reporting.template_exporter import (
+        export_agyw_cleaned_workbook,
+        export_kp_cleaned_workbook,
+        normalize_export_dates,
+    )
+
     if pop_upper == "AGYW":
-        if _write_agyw_template_sampled_dataset(out, out_df):
+        if export_agyw_cleaned_workbook(out, out_df):
+            return out
+        if _write_agyw_template_sampled_dataset(out, normalize_export_dates(out_df)):
             return out
     else:
         tpl_path = Path(kp_template_path) if kp_template_path is not None else DEFAULT_KP_TEMPLATE
-        if _write_kp_template_sampled_dataset(out, out_df, tpl_path):
+        if export_kp_cleaned_workbook(
+            out,
+            out_df,
+            kplhiv_df=None,
+            deduplicate_uic=True,
+            template_path=tpl_path,
+        ):
             return out
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Sampled Dataset"
-    _write_frame(ws, out_df, title=None)
+    _write_frame(ws, normalize_export_dates(out_df), title=None)
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out)
     return out
