@@ -32,6 +32,89 @@ def _apply_border_to_range(
             ws.cell(row=r, column=c).border = border
 
 
+def autofit_summary_sheet_headers(
+    ws: openpyxl.worksheet.worksheet.Worksheet,
+    *,
+    group_row: int = 1,
+    header_row: int = 2,
+    min_width: float = 12.0,
+    max_width: float = 34.0,
+) -> None:
+    """Auto-adjust column widths and group/sub-header row heights on a summary worksheet.
+
+    Ensures wrapped headers and data values fit cleanly without clipping or '###'
+    while ignoring Excel '=SUM(...)' formula text length on total rows.
+    """
+    import math
+
+    max_col = ws.max_column or 0
+    max_row = ws.max_row or 0
+    if max_col == 0:
+        return
+
+    max_sub_lines = 1
+    col_widths: dict[int, float] = {}
+
+    for c_idx in range(1, max_col + 1):
+        col_letter = get_column_letter(c_idx)
+        hdr_cell = ws.cell(header_row, c_idx)
+        hdr_txt = str(hdr_cell.value or "").strip()
+
+        data_max = 0
+        for r_idx in range(header_row + 1, min(max_row, header_row + 250) + 1):
+            v = ws.cell(r_idx, c_idx).value
+            if v is None:
+                continue
+            s = str(v)
+            if s.startswith("="):
+                continue
+            data_max = max(data_max, len(s))
+
+        words = hdr_txt.split()
+        longest_word = max((len(w) for w in words), default=0)
+        cur_w = float(ws.column_dimensions[col_letter].width or 0.0)
+        preferred = max(
+            cur_w,
+            min_width,
+            float(longest_word + 4),
+            float(min(len(hdr_txt) + 4, 24)),
+            float(data_max + 3),
+        )
+        width = min(max_width, preferred)
+        ws.column_dimensions[col_letter].width = round(width, 1)
+        col_widths[c_idx] = width
+
+        if hdr_txt:
+            usable = max(6.0, width - 3.0)
+            lines = sum(max(1, math.ceil(len(part) / usable)) for part in hdr_txt.splitlines())
+            max_sub_lines = max(max_sub_lines, lines)
+
+    cur_sub_h = float(ws.row_dimensions[header_row].height or 0.0)
+    needed_sub_h = min(84.0, max(28.0, max_sub_lines * 16.0 + 10.0))
+    ws.row_dimensions[header_row].height = round(max(cur_sub_h, needed_sub_h), 1)
+
+    # Auto-adjust group banner row height based on merged span widths
+    max_grp_lines = 1
+    if group_row >= 1:
+        merged_spans: dict[int, int] = {}
+        for mr in ws.merged_cells.ranges:
+            if mr.min_row <= group_row <= mr.max_row:
+                merged_spans[mr.min_col] = mr.max_col
+        for c_idx in range(1, max_col + 1):
+            g_txt = str(ws.cell(group_row, c_idx).value or "").strip()
+            if not g_txt:
+                continue
+            end_c = merged_spans.get(c_idx, c_idx)
+            span_w = sum(col_widths.get(i, min_width) for i in range(c_idx, end_c + 1))
+            usable_g = max(8.0, span_w - 3.0)
+            g_lines = sum(max(1, math.ceil(len(part) / usable_g)) for part in g_txt.splitlines())
+            max_grp_lines = max(max_grp_lines, g_lines)
+
+        cur_grp_h = float(ws.row_dimensions[group_row].height or 0.0)
+        needed_grp_h = min(60.0, max(24.0, max_grp_lines * 16.0 + 8.0))
+        ws.row_dimensions[group_row].height = round(max(cur_grp_h, needed_grp_h), 1)
+
+
 def export_summary_sheet(
     workbook: openpyxl.Workbook,
     sheet_name: str,
@@ -201,6 +284,7 @@ def export_summary_sheet(
         c_cell.alignment = align_center
         c_cell.border = thin_border
 
+    autofit_summary_sheet_headers(ws, group_row=1, header_row=2, min_width=13.0, max_width=34.0)
     return ws
 
 
@@ -384,4 +468,5 @@ def export_age_sex_disaggregation_sheet(
         cell.alignment = align_center
         cell.border = thin_border
 
+    autofit_summary_sheet_headers(ws, group_row=1, header_row=2, min_width=12.0, max_width=30.0)
     return ws

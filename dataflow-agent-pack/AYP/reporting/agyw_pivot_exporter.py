@@ -175,13 +175,10 @@ def export_agyw_pivot_summary_workbook(
     # Set freeze panes at A3
     ws.freeze_panes = "A3"
 
-    for c_idx in range(1, 13):
-        col_letter = get_column_letter(c_idx)
-        max_len = max(
-            len(str(sub_headers[c_idx - 1][0])),
-            *(len(str(ws.cell(r, c_idx).value or "")) for r in range(3, min(total_row_idx, 20)))
-        )
-        ws.column_dimensions[col_letter].width = max(max_len + 3, 11)
+    # Auto-adjust column widths and header row heights
+    from reporting.excel_exporter import autofit_summary_sheet_headers
+
+    autofit_summary_sheet_headers(ws, group_row=1, header_row=2, min_width=12.0, max_width=30.0)
 
     wb.save(str(out_p))
     return out_p

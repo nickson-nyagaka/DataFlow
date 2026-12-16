@@ -194,15 +194,16 @@ def _project_to_headers(
         canonical_order = list(tpl_headers)
 
     df_cols = list(df.columns)
-    df_col_set = set(df_cols)
 
-    # Map normalized token -> list of candidate df columns (preserves repeating monthly blocks)
-    norm_to_cols: dict[str, list[str]] = {}
-    for c in df_cols:
-        nk = normalize_token(c)
-        norm_to_cols.setdefault(nk, []).append(c)
+    # Positional lookup so duplicate column headers (e.g. 6 monthly blocks in a raw 337-col
+    # canonical Register) always resolve to a 1-D Series via df.iloc[:, pos] rather than a DataFrame.
+    exact_to_positions: dict[str, list[int]] = {}
+    norm_to_positions: dict[str, list[int]] = {}
+    for pos_i, c in enumerate(df_cols):
+        exact_to_positions.setdefault(c, []).append(pos_i)
+        norm_to_positions.setdefault(normalize_token(c), []).append(pos_i)
 
-    # Track how many times each normalized token has been consumed for repeating blocks
+    exact_consumed: dict[str, int] = {}
     norm_consumed: dict[str, int] = {}
 
     alias_lookup: dict[str, list[str]] = {}
@@ -215,33 +216,40 @@ def _project_to_headers(
     matched = 0
 
     for idx, (canon, raw_h) in enumerate(zip(canonical_order, tpl_headers, strict=True)):
-        src: str | None = None
-        if canon in df_col_set:
-            src = canon
-        elif raw_h in df_col_set:
-            src = raw_h
-        else:
-            # Strip pandas .1/.2 suffix from raw_h when matching repeating blocks in order
-            base_h = re.sub(r"\.\d+$", "", raw_h)
+        src_pos: int | None = None
+        base_h = re.sub(r"\.\d+$", "", raw_h)
+        for exact_key in (canon, raw_h, base_h):
+            pos_list = exact_to_positions.get(exact_key)
+            if pos_list:
+                used = exact_consumed.get(exact_key, 0)
+                if used < len(pos_list):
+                    src_pos = pos_list[used]
+                    exact_consumed[exact_key] = used + 1
+                    break
+        if src_pos is None:
             for candidate_tok in (
                 normalize_token(canon),
                 normalize_token(raw_h),
                 normalize_token(base_h),
                 *alias_lookup.get(normalize_token(base_h), []),
             ):
-                cands = norm_to_cols.get(candidate_tok)
-                if cands:
+                pos_list = norm_to_positions.get(candidate_tok)
+                if pos_list:
                     used = norm_consumed.get(candidate_tok, 0)
-                    pick = cands[used] if used < len(cands) else cands[-1]
+                    src_pos = pos_list[used] if used < len(pos_list) else pos_list[-1]
                     norm_consumed[candidate_tok] = used + 1
-                    src = pick
                     break
 
         out_key = f"__tpl_c{idx}"
-        if src is not None:
+        if src_pos is not None:
             matched += 1
-            s = df[src]
-            if format_dates and (is_date_column(raw_h) or is_date_column(src) or pd.api.types.is_datetime64_any_dtype(s)):
+            s = df.iloc[:, src_pos]
+            src_name = str(df_cols[src_pos])
+            if format_dates and (
+                is_date_column(raw_h)
+                or is_date_column(src_name)
+                or pd.api.types.is_datetime64_any_dtype(s)
+            ):
                 s = format_date_ddmmyyyy_series(s)
             cols_data[out_key] = s
         else:

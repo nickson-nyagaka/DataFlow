@@ -182,14 +182,10 @@ def export_ayp_flat_summary_workbook(
         cell.border = border
         cell.fill = total_fill
 
-    # Auto-adjust column widths
-    for c_idx in range(1, num_cols + 1):
-        col_letter = get_column_letter(c_idx)
-        max_len = max(
-            len(str(headers[c_idx - 1])),
-            *(len(str(ws.cell(r, c_idx).value or "")) for r in range(2, min(total_row_idx, 20)))
-        )
-        ws.column_dimensions[col_letter].width = max(max_len + 3, 12)
+    # Auto-adjust column widths and header row heights
+    from reporting.excel_exporter import autofit_summary_sheet_headers
+
+    autofit_summary_sheet_headers(ws, group_row=1, header_row=2, min_width=12.0, max_width=34.0)
 
     # Strictly NO freeze panes per reference
     wb.save(str(out_p))

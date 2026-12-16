@@ -74,6 +74,7 @@ def main() -> None:
                     ("🌸 Adolescents & Young People (AYP)", "charcoal"),
                     ("🧪 RDQA Sampling & Verification", "green"),
                     ("🔒 Localhost / 100% Offline", "red"),
+                    ("🌍 Regional Review", "green"),
                 ],
             ),
             unsafe_allow_html=True,
@@ -182,6 +183,26 @@ def main() -> None:
                     )
                     if st.button("Launch RDQA Sampling ➡️", type="primary", use_container_width=True, key="btn_launch_rdqa"):
                         st.session_state["active_module"] = "RDQA"
+                        st.rerun()
+
+            st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+            with card_container("card_choose_regional_review"):
+                rr_left, rr_right = st.columns([3, 1], vertical_alignment="center")
+                with rr_left:
+                    st.markdown("### 🌍 Regional Review — Multi-SR Data Consolidation")
+                    st.caption(
+                        "Consolidate multiple SR 12-month KP workbooks (655 → 337 columns) for a selected "
+                        "Reporting Period, Region, and Typology with all-or-nothing validation, duplicate-UIC "
+                        "exclusion, Register ↔ KPLHIV reconciliation, and full DataFlow analytics."
+                    )
+                with rr_right:
+                    if st.button(
+                        "Regional Review ➡️",
+                        type="primary",
+                        use_container_width=True,
+                        key="btn_launch_regional_review",
+                    ):
+                        st.session_state["active_module"] = "REGIONAL_REVIEW"
                         st.rerun()
 
         st.markdown(footer_html(), unsafe_allow_html=True)
@@ -583,6 +604,114 @@ def main() -> None:
                     f'[href*="{file_slug}"]:not([href*="powerbi_dashboard"])'
                 )
 
+        if locked_selectors:
+            css_rules = ",\n".join(locked_selectors)
+            st.markdown(
+                f"""
+                <style>
+                {css_rules} {{
+                    opacity: 0.35 !important;
+                    pointer-events: none !important;
+                    cursor: not-allowed !important;
+                    filter: grayscale(80%) !important;
+                }}
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        pg = st.navigation(pages)
+        pg.run()
+
+    # -----------------------------------------------------------------------------
+    # 4. ACTIVE MODULE: REGIONAL REVIEW (MULTI-SR CONSOLIDATION)
+    # -----------------------------------------------------------------------------
+    elif active_module == "REGIONAL_REVIEW":
+        from ui.session import get_current_workflow_stage, init_session_state, reset_session
+
+        init_session_state()
+
+        pages = {
+            "Regional Review": [
+                st.Page(
+                    "ui/sr_consolidation.py",
+                    title="Regional Review",
+                    icon=":material/public:",
+                    default=True,
+                ),
+                st.Page("ui/data_quality.py", title="Data Quality", icon=":material/fact_check:"),
+                st.Page("ui/dashboard.py", title="Dashboard", icon=":material/dashboard:"),
+                st.Page("ui/analytics.py", title="Analytics", icon=":material/analytics:"),
+                st.Page("ui/exports.py", title="Export Reports", icon=":material/download:"),
+            ],
+            "System": [
+                st.Page("ui/configuration.py", title="Configuration", icon=":material/settings:"),
+                st.Page("ui/about.py", title="About", icon=":material/info:"),
+            ],
+        }
+
+        with st.sidebar:
+            st.markdown("### 🌍 DATAFLOW — Regional Review")
+            st.caption("Multi-SR KP Data Consolidation & Regional Review\n\n**Kenya Red Cross Society**")
+
+            is_dark = (st.session_state.get("theme_mode", "light") == "dark")
+            toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
+            if st.button(toggle_label, use_container_width=True, key="rr_launcher_theme_toggle"):
+                st.session_state["theme_mode"] = "light" if is_dark else "dark"
+                st.rerun()
+
+            st.divider()
+
+            st.markdown("#### 🔀 Active Module: **Regional Review**")
+            if st.session_state.get("rr_confirm_switch_module"):
+                st.warning("Switching modules will clear unsaved consolidation state.", icon="⚠️")
+                c_yes, c_no = st.columns(2)
+                with c_yes:
+                    if st.button("Confirm", type="primary", use_container_width=True, key="rr_btn_confirm_switch"):
+                        reset_session()
+                        st.session_state["active_module"] = None
+                        st.session_state["rr_confirm_switch_module"] = False
+                        st.rerun()
+                with c_no:
+                    if st.button("Cancel", use_container_width=True, key="rr_btn_cancel_switch"):
+                        st.session_state["rr_confirm_switch_module"] = False
+                        st.rerun()
+            else:
+                if st.button("Switch Module 🔀", use_container_width=True, key="rr_btn_switch_module"):
+                    st.session_state["rr_confirm_switch_module"] = True
+                    st.rerun()
+
+            st.divider()
+
+            current_stage = get_current_workflow_stage()
+            res = st.session_state.get("pipeline_result")
+            if res is not None:
+                st.success(
+                    f"**REGIONAL DATASET READY**\n\n"
+                    f"File: `{res.input_file_name}`\n\n"
+                    f"Cohort: **{res.total_cohort:,}** | KPLHIV: **{res.active_kplhiv:,}**"
+                )
+            else:
+                st.info("**REGIONAL REVIEW**\n\nSelect Period, Region & Typology, upload SR workbooks, validate, and consolidate.")
+
+            if st.button("🔄 New Session", use_container_width=True, key="rr_new_ses_btn"):
+                reset_session()
+                st.rerun()
+
+        # Visually disable downstream pages until consolidated dataset is processed
+        workflow_page_rules = [
+            ("Data Quality", "data_quality"),
+            ("Dashboard", "dashboard"),
+            ("Analytics", "analytics"),
+            ("Export Reports", "exports"),
+        ]
+        locked_selectors = []
+        for p_title, file_slug in workflow_page_rules:
+            if not can_access_page(p_title, current_stage):
+                locked_selectors.append(
+                    'a[data-testid="stSidebarNavLink"]'
+                    f'[href*="{file_slug}"]:not([href*="powerbi_dashboard"])'
+                )
         if locked_selectors:
             css_rules = ",\n".join(locked_selectors)
             st.markdown(
