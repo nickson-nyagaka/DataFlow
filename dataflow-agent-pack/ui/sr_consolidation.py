@@ -479,10 +479,44 @@ def render_sr_consolidation_page() -> None:
             SRWorkflowState.EXPORTED,
         }:
             st.success(
-                f"**Processed & Ready:** Open **Data Quality**, **Dashboard**, **Analytics**, or "
-                f"**Export Reports** from the left sidebar to review `{ctx.region} {ctx.typology} ({ctx.reporting_period})`.",
+                f"**Processed & Ready:** `{ctx.region} {ctx.typology} ({ctx.reporting_period})` "
+                "is ready for review. Choose a destination below:",
                 icon="🎉",
             )
+            nav1, nav2, nav3, nav4 = st.columns(4)
+            with nav1:
+                if st.button(
+                    "📋 Data Quality",
+                    type="primary",
+                    use_container_width=True,
+                    key="sr_cons_nav_dqa",
+                ):
+                    advance_workflow_stage(WorkflowStage.PROCESSED)
+                    st.switch_page("ui/data_quality.py")
+            with nav2:
+                if st.button(
+                    "📊 Dashboard",
+                    use_container_width=True,
+                    key="sr_cons_nav_dashboard",
+                ):
+                    advance_workflow_stage(WorkflowStage.DQA_REVIEWED)
+                    st.switch_page("ui/dashboard.py")
+            with nav3:
+                if st.button(
+                    "📈 Analytics",
+                    use_container_width=True,
+                    key="sr_cons_nav_analytics",
+                ):
+                    advance_workflow_stage(WorkflowStage.DASHBOARD_VIEWED)
+                    st.switch_page("ui/analytics.py")
+            with nav4:
+                if st.button(
+                    "📥 Export Reports",
+                    use_container_width=True,
+                    key="sr_cons_nav_exports",
+                ):
+                    advance_workflow_stage(WorkflowStage.ANALYTICS_VIEWED)
+                    st.switch_page("ui/exports.py")
 
     st.markdown(footer_html(), unsafe_allow_html=True)
 
