@@ -285,6 +285,163 @@ class TestSRTemplateTransformAndValidation:
         assert "SR_KPLHIV_UIC_ABSENT_IN_REGISTER" in merged_rules
         assert "SR_DEMOGRAPHIC_CONFLICT_CROSS_SR" in merged_rules
 
+    def test_drops_alien_named_and_unnamed_columns_in_register_and_kplhiv(self, tmp_path: Path) -> None:
+        """Unnamed and named non-template columns are dropped cleanly without shifting canonical cols."""
+        base = _make_sr_workbook(
+            tmp_path / "with_aliens.xlsx",
+            [_sample_reg_row(1, "SR_ALIEN", "UIC-ALIEN-1", "FSW", jul_pe="JUL_OK", jan_pe="JAN_NO")],
+            [_sample_kp_row(1, "UIC-ALIEN-1", "SR_ALIEN", "FSW")],
+        )
+        # Inject alien columns into Register & KPLHIV directly
+        wb = openpyxl.load_workbook(base)
+        ws_r = wb["Register"]
+        # 1) Insert unnamed helper col at Col 4 (between County and Sub-County in fixed section)
+        ws_r.insert_cols(4, amount=1)
+        ws_r.cell(3, 4, value="")
+        ws_r.cell(4, 4, value="QUICK_CHECK_FIXED")
+        # 2) Insert named alien col inside July block (now shifted by +1 -> Col 23)
+        ws_r.insert_cols(23, amount=1)
+        ws_r.cell(1, 23, value=ws_r.cell(1, 22).value)
+        ws_r.cell(2, 23, value=ws_r.cell(2, 22).value)
+        ws_r.cell(3, 23, value="Quick Check July")
+        ws_r.cell(4, 23, value="ALIEN_JULY_VAL")
+        # 3) Append trailing unnamed col + named alien col after June
+        trail_start = ws_r.max_column + 1
+        ws_r.cell(3, trail_start, value="")
+        ws_r.cell(4, trail_start, value="TRAIL_UNNAMED")
+        ws_r.cell(3, trail_start + 1, value="SR Scratchpad")
+        ws_r.cell(4, trail_start + 1, value="TRAIL_NAMED")
+
+        ws_k = wb["KPLHIV"]
+        # 4) Insert unnamed alien col in middle of KPLHIV (Col 4, between SR Name and County)
+        ws_k.insert_cols(4, amount=1)
+        ws_k.cell(3, 4, value="")
+        ws_k.cell(4, 4, value="KPLHIV_CHECK_MID")
+        # 5) Append named alien col at end of KPLHIV
+        ws_k.cell(3, ws_k.max_column + 1, value="Quick Formula Check")
+        ws_k.cell(4, ws_k.max_column, value="KPLHIV_CHECK_END")
+
+        wb.save(base)
+        wb.close()
+
+        ctx = SRConsolidationContext("July–December", "NRR", "FSW")
+        rep = validate_sr_batch([("with_aliens.xlsx", base)], ctx)
+        assert rep.all_passed, f"Unexpected validation errors: {rep.blocking_issues}"
+        fr = rep.file_results[0]
+        assert fr.period_plan is not None and len(fr.period_plan.dropped_alien_cols) == 4
+        assert fr.kplhiv_plan is not None and len(fr.kplhiv_plan.dropped_alien_cols) == 2
+        assert fr.total_dropped_alien_cols == 6
+
+        cons = consolidate_sr_batch([("with_aliens.xlsx", base)], rep)
+        assert cons.consolidated_register.shape == (1, 337)
+        assert cons.consolidated_kplhiv.shape == (1, 72)
+        # Verify zero column shifting and zero alien values leaked
+        assert cons.consolidated_register.iloc[0, 0] == "NRR"
+        assert cons.consolidated_register.iloc[0, 1] == "SR_ALIEN"
+        assert cons.consolidated_register.iloc[0, 2] == "Uasin Gishu"
+        assert cons.consolidated_register.iloc[0, 3] == "Soy"
+        assert cons.consolidated_register.iloc[0, 19] == "JUL_OK"
+        row_vals = cons.consolidated_register.iloc[0].astype(str).tolist()
+        for alien_tok in ("QUICK_CHECK_FIXED", "ALIEN_JULY_VAL", "TRAIL_UNNAMED", "TRAIL_NAMED"):
+            assert alien_tok not in row_vals
+        assert cons.consolidated_kplhiv.iloc[0, 0] == "NRR"
+        assert cons.consolidated_kplhiv.iloc[0, 1] == "UIC-ALIEN-1"
+        assert cons.consolidated_kplhiv.iloc[0, 2] == "SR_ALIEN"
+        assert cons.consolidated_kplhiv.iloc[0, 3] == "Uasin Gishu"
+        kp_vals = cons.consolidated_kplhiv.iloc[0].astype(str).tolist()
+        assert "KPLHIV_CHECK_MID" not in kp_vals and "KPLHIV_CHECK_END" not in kp_vals
+
+    def test_missing_canonical_column_still_hard_fails(self, tmp_path: Path) -> None:
+        """Deleting a required canonical column must still fail validation."""
+        f_bad = _make_sr_workbook(
+            tmp_path / "missing_col.xlsx",
+            [_sample_reg_row(1, "SR_BAD", "UIC-1", "FSW")],
+            [_sample_kp_row(1, "UIC-1", "SR_BAD", "FSW")],
+        )
+        wb = openpyxl.load_workbook(f_bad)
+        wb["Register"].delete_cols(3, amount=1)  # Delete 'County'
+        wb["KPLHIV"].delete_cols(4, amount=1)  # Delete 'County'
+        wb.save(f_bad)
+        wb.close()
+
+        ctx = SRConsolidationContext("July–December", "NRR", "FSW")
+        res = validate_sr_workbook(f_bad, ctx)
+        assert not res.passed
+        checks = {i.check_name for i in res.issues}
+        assert "Register Structure & Reporting Period" in checks
+        assert "KPLHIV Column Structure" in checks
+
+    def test_recovers_unnamed_required_typology_column_from_observations(self, tmp_path: Path) -> None:
+        """Unnamed required columns (e.g. Typology with 'FSW' observations) are recovered, not dropped."""
+        f_un = _make_sr_workbook(
+            tmp_path / "unnamed_typology.xlsx",
+            [
+                _sample_reg_row(1, "SR_REC", "UIC-REC-1", "FSW", jul_pe="Yes"),
+                _sample_reg_row(2, "SR_REC", "UIC-REC-2", "FSW", jul_pe="No"),
+            ],
+            [_sample_kp_row(1, "UIC-REC-1", "SR_REC", "FSW")],
+        )
+        wb = openpyxl.load_workbook(f_un)
+        ws_r = wb["Register"]
+        # Clear Row 3 header of Typology (Col 10) AND insert an unnamed check column next to it
+        # (shift merged_cells like Excel does; openpyxl.insert_cols does not update merge coords)
+        ws_r.cell(3, 10, value="")
+        old_merges = [str(r) for r in ws_r.merged_cells.ranges]
+        for ref in old_merges:
+            ws_r.unmerge_cells(ref)
+        ws_r.insert_cols(10, amount=1)
+        for ref in old_merges:
+            c1, r1, c2, r2 = openpyxl.utils.range_boundaries(ref)
+            if c1 >= 10:
+                c1 += 1
+            if c2 >= 10:
+                c2 += 1
+            ws_r.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
+        ws_r.cell(3, 10, value="")
+        ws_r.cell(4, 10, value="CHECK_OK")
+        ws_r.cell(5, 10, value="CHECK_OK")
+        # Now Col 10 is unnamed check col ('CHECK_OK') and Col 11 is unnamed Typology ('FSW')
+
+        # Also clear Row 3 header of KPLHIV Population Type (Col 9)
+        ws_k = wb["KPLHIV"]
+        ws_k.cell(3, 9, value="")
+        wb.save(f_un)
+        wb.close()
+
+        ctx = SRConsolidationContext("July–December", "NRR", "FSW")
+        rep = validate_sr_batch([("unnamed_typology.xlsx", f_un)], ctx)
+        assert rep.all_passed, f"Unexpected validation errors: {rep.blocking_issues}"
+        fr = rep.file_results[0]
+        assert fr.period_plan is not None
+        assert any("Key/Vulnerable population Type" in h for _c, h in fr.period_plan.recovered_unnamed_cols)
+        assert len(fr.period_plan.dropped_alien_cols) == 1  # The 'CHECK_OK' unnamed col was dropped
+        assert fr.kplhiv_plan is not None
+        assert any("Population Type" in h for _c, h in fr.kplhiv_plan.recovered_unnamed_cols)
+
+        cons = consolidate_sr_batch([("unnamed_typology.xlsx", f_un)], rep)
+        assert cons.consolidated_register.shape == (2, 337)
+        assert cons.consolidated_kplhiv.shape == (1, 72)
+        assert cons.consolidated_register.iloc[0, 9] == "FSW"
+        assert "CHECK_OK" not in cons.consolidated_register.iloc[0].astype(str).tolist()
+        assert cons.consolidated_kplhiv.iloc[0, 8] == "FSW"
+
+    def test_unnamed_typology_column_with_invalid_observations_is_rejected(self, tmp_path: Path) -> None:
+        """An unnamed column in the Typology slot with non-typology text must NOT be falsely recovered."""
+        f_bad = _make_sr_workbook(
+            tmp_path / "bad_unnamed_typology.xlsx",
+            [_sample_reg_row(1, "SR_BAD", "UIC-1", "RANDOM_TEXT")],
+            [_sample_kp_row(1, "UIC-1", "SR_BAD", "FSW")],
+        )
+        wb = openpyxl.load_workbook(f_bad)
+        wb["Register"].cell(3, 10, value="")
+        wb.save(f_bad)
+        wb.close()
+
+        ctx = SRConsolidationContext("July–December", "NRR", "FSW")
+        res = validate_sr_workbook(f_bad, ctx)
+        assert not res.passed
+        assert any(i.check_name == "Register Structure & Reporting Period" for i in res.issues)
+
 
 def test_gateway_exposes_regional_review_module() -> None:
     """Home Page Gateway exposes Regional Review button & launches isolated module cleanly."""

@@ -308,6 +308,8 @@ def render_sr_consolidation_page() -> None:
                 "Status": "✅ PASS" if fr.passed else "❌ FAIL",
                 "SR Name(s)": ", ".join(fr.sr_names_detected) or "—",
                 "Source Register Cols": fr.source_register_cols,
+                "Unnamed Cols Recovered": fr.total_recovered_unnamed_cols,
+                "Alien Cols Dropped": fr.total_dropped_alien_cols,
                 "Valid Register Rows": fr.valid_register_rows,
                 "Valid KPLHIV Rows": fr.valid_kplhiv_rows,
                 "Detected Typology": ", ".join(fr.typologies_detected) or "—",
@@ -316,6 +318,49 @@ def render_sr_consolidation_page() -> None:
             for fr in report.file_results
         ]
         st.dataframe(val_summary, use_container_width=True, hide_index=True)
+
+        # Prominent auto-resolution notices for unnamed required columns & dropped alien columns
+        recovered_notes: list[str] = []
+        alien_notes: list[str] = []
+        for fr in report.file_results:
+            if fr.period_plan and fr.period_plan.recovered_unnamed_cols:
+                cols_txt = ", ".join(
+                    f"Col {c} → **{hdr}**" for c, hdr in fr.period_plan.recovered_unnamed_cols
+                )
+                recovered_notes.append(f"- `{fr.file_name}` (**Register**): {cols_txt}")
+            if fr.kplhiv_plan and fr.kplhiv_plan.recovered_unnamed_cols:
+                cols_txt = ", ".join(
+                    f"Col {c} → **{hdr}**" for c, hdr in fr.kplhiv_plan.recovered_unnamed_cols
+                )
+                recovered_notes.append(f"- `{fr.file_name}` (**KPLHIV**): {cols_txt}")
+
+            dropped_all = []
+            if fr.period_plan and fr.period_plan.dropped_alien_cols:
+                dropped_all.extend(fr.period_plan.dropped_alien_cols)
+            if fr.kplhiv_plan and fr.kplhiv_plan.dropped_alien_cols:
+                dropped_all.extend(fr.kplhiv_plan.dropped_alien_cols)
+            if dropped_all:
+                preview = ", ".join(d.display_label() for d in dropped_all[:6])
+                extra = f" (+{len(dropped_all) - 6} more)" if len(dropped_all) > 6 else ""
+                alien_notes.append(f"- `{fr.file_name}` ({len(dropped_all)} dropped): {preview}{extra}")
+
+        if recovered_notes:
+            st.info(
+                "**Unnamed Required Columns Automatically Recovered:**\n\n"
+                "The system detected required template column(s) with blank/missing headers, "
+                "verified their data observations and template position, and automatically mapped "
+                "and restored their official template headers for consolidation:\n"
+                + "\n".join(recovered_notes),
+                icon="🛠️",
+            )
+        if alien_notes:
+            st.info(
+                "**Non-Template (Alien) Columns Automatically Dropped:**\n\n"
+                "Extra unnamed or non-template columns were removed so canonical template alignment "
+                "is preserved:\n"
+                + "\n".join(alien_notes),
+                icon="🧹",
+            )
 
         if not report.all_passed:
             st.error(
@@ -363,8 +408,10 @@ def render_sr_consolidation_page() -> None:
                 f"- **Removed 6 Months:** `{rem_months}`\n"
                 f"- **KPLHIV Sheet:** `72 columns` (`S/N` replaced with `Region = {ctx.region}`)"
             )
-            for adv in first_plan.advisories:
-                st.caption(f"ℹ️ {adv}")
+            for fr in report.file_results:
+                for adv in fr.advisories:
+                    prefix = f"[{fr.file_name}] " if len(report.file_results) > 1 else ""
+                    st.caption(f"ℹ️ {prefix}{adv}")
 
     # =========================================================================
     # STAGE 5 — Consolidation & Reconciliation Preview
@@ -392,7 +439,10 @@ def render_sr_consolidation_page() -> None:
 
         total_within_dup = sum(r.within_sr_duplicate_uics_dropped for r in cons_res.reconciliation_rows)
         total_cross_dup = sum(r.cross_sr_duplicate_uics_dropped for r in cons_res.reconciliation_rows)
-        total_gaps = len(cons_res.dqa_gap_rows)
+        active_gaps_df = cons_res.dqa_gap_rows
+        if active_gaps_df is not None and not active_gaps_df.empty and "rule_id" in active_gaps_df.columns:
+            active_gaps_df = active_gaps_df[active_gaps_df["rule_id"] != "SR_UNPARSEABLE_DATE"]
+        total_gaps = len(active_gaps_df) if active_gaps_df is not None else 0
 
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Consolidated SR Workbooks", f"{len(cons_res.reconciliation_rows)}")
@@ -402,12 +452,12 @@ def render_sr_consolidation_page() -> None:
 
         st.dataframe(cons_res.reconciliation_df(), use_container_width=True, hide_index=True)
 
-        if not cons_res.dqa_gap_rows.empty:
+        if active_gaps_df is not None and not active_gaps_df.empty:
             with st.expander(
-                f"View Regional Review DQA Gaps ({len(cons_res.dqa_gap_rows):,} flagged — will be carried into Data Quality)",
+                f"View Regional Review DQA Gaps ({total_gaps:,} flagged — will be carried into Data Quality)",
                 expanded=False,
             ):
-                st.dataframe(cons_res.dqa_gap_rows, use_container_width=True, hide_index=True)
+                st.dataframe(active_gaps_df, use_container_width=True, hide_index=True)
 
     # =========================================================================
     # STAGE 6 & 8 — Approve, Process into DataFlow Pipeline & Export

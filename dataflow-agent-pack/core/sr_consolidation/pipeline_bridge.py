@@ -51,7 +51,10 @@ def run_regional_review_pipeline(
     )
 
     # Append Regional Review DQA gaps into pipeline_result.dqa_results so Data Quality displays them
+    # (exclude SR_UNPARSEABLE_DATE from the DQA Exceptions workbook per owner preference).
     gap_df = consolidation_result.dqa_gap_rows
+    if gap_df is not None and not gap_df.empty and "rule_id" in gap_df.columns:
+        gap_df = gap_df[gap_df["rule_id"] != "SR_UNPARSEABLE_DATE"]
     if gap_df is not None and not gap_df.empty and pipeline_result.dqa_results is not None:
         dqa = pipeline_result.dqa_results
         existing_df = dqa.exceptions_df if dqa.exceptions_df is not None else pd.DataFrame()

@@ -6,16 +6,17 @@ from pathlib import Path
 
 import pandas as pd
 
-from core.ingestion import load_sheet_frame, normalize_token
+from core.ingestion import load_sheet_frame
 from core.record_validation import filter_client_records
 from core.sr_consolidation.models import (
     EXPECTED_CANONICAL_REGISTER_COLS,
-    EXPECTED_KPLHIV_COLS,
     TYPOLOGY_ALIASES,
+    KplhivColumnPlan,
     PeriodSelectionPlan,
     SRConsolidationContext,
     WorkbookHeaderMap,
 )
+from core.sr_consolidation.period_resolver import resolve_kplhiv_columns
 from core.template_schema import (
     KPLHIV_HEADERS,
     REGISTER_DEMOGRAPHIC_HEADERS,
@@ -116,10 +117,13 @@ def transform_sr_kplhiv(
     file_path: str | Path,
     header_map: WorkbookHeaderMap,
     ctx: SRConsolidationContext,
+    kplhiv_plan: KplhivColumnPlan | None = None,
 ) -> tuple[pd.DataFrame, int, int]:
-    """Transform a 72-col SR KPLHIV sheet into the canonical 72-col KP_TEMPLATE KPLHIV.
+    """Transform an SR KPLHIV sheet into the canonical 72-col KP_TEMPLATE KPLHIV.
 
     - Drops 'S/N' at Column 1 (or replaces existing 'Region') and inserts 'Region' = ``ctx.region``.
+    - Drops any unnamed or non-template alien columns via ``kplhiv_plan`` so mid-sheet helper
+      columns never shift canonical columns.
     - Retains Columns 2..72 in exact canonical order (including all 12 monthly ART monitoring cols).
     - Filters blank / non-record artifact rows via ``filter_client_records(..., kind='kplhiv')``.
 
@@ -128,21 +132,22 @@ def transform_sr_kplhiv(
     if not header_map.kplhiv_sheet:
         raise ValueError(f"Mandatory KPLHIV worksheet not found in '{header_map.file_name}'.")
 
+    plan = kplhiv_plan if kplhiv_plan is not None else resolve_kplhiv_columns(header_map)
+    if not plan.is_valid:
+        raise ValueError(
+            "Cannot transform KPLHIV with invalid column plan: " + "; ".join(plan.errors)
+        )
+
     raw_df, rows_in, dropped_empty = load_sheet_frame(
         Path(file_path), header_map.kplhiv_sheet, skiprows=2
     )
 
-    # Determine whether col 0 is S/N or Region (both are replaced by canonical Region at col 0)
     n_src = raw_df.shape[1]
-    first_tok = normalize_token(header_map.kplhiv_row3[0]) if header_map.kplhiv_row3 else ""
-    start_data_col = 1 if first_tok in (_SERIAL_TOKENS | _REGION_TOKENS) else 0
-
     cols_dict: dict[str, pd.Series] = {
         "__k0": pd.Series([ctx.region] * len(raw_df), index=raw_df.index, dtype="object")
     }
     empty_s = pd.Series([None] * len(raw_df), index=raw_df.index, dtype="object")
-    for out_pos in range(1, EXPECTED_KPLHIV_COLS):
-        src_idx = start_data_col + (out_pos - 1)
+    for out_pos, src_idx in enumerate(plan.col_indices_0based, start=1):
         cols_dict[f"__k{out_pos}"] = raw_df.iloc[:, src_idx] if src_idx < n_src else empty_s
 
     out_df = pd.DataFrame(cols_dict, index=raw_df.index)

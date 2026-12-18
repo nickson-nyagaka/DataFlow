@@ -146,7 +146,9 @@ def consolidate_sr_batch(
         reg_df, raw_reg_rows, excl_reg_rows = transform_sr_register(
             fpath, fr.header_map, fr.period_plan, ctx
         )
-        kp_df, _raw_kp_rows, _excl_kp_rows = transform_sr_kplhiv(fpath, fr.header_map, ctx)
+        kp_df, _raw_kp_rows, _excl_kp_rows = transform_sr_kplhiv(
+            fpath, fr.header_map, ctx, kplhiv_plan=fr.kplhiv_plan
+        )
 
         valid_reg_count = len(reg_df)
         valid_kp_count = len(kp_df)

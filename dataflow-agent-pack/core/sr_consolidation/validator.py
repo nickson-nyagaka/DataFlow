@@ -33,7 +33,10 @@ from core.sr_consolidation.models import (
     SRFileValidationResult,
     ValidationIssue,
 )
-from core.sr_consolidation.period_resolver import resolve_period_selection
+from core.sr_consolidation.period_resolver import (
+    resolve_kplhiv_columns,
+    resolve_period_selection,
+)
 from core.sr_consolidation.transformer import normalize_typology_label
 
 SUPPORTED_SR_EXTENSIONS = frozenset({".xlsx", ".xlsm", ".xlsb", ".xls"})
@@ -269,19 +272,21 @@ def validate_sr_workbook(
             header_map=hmap,
         )
 
-    # Check 3: KPLHIV 72-column structure
-    if hmap.kplhiv_max_col != EXPECTED_KPLHIV_COLS:
+    # Check 3: KPLHIV 72-column structure (drops unnamed/non-template alien columns)
+    kplhiv_plan = resolve_kplhiv_columns(hmap)
+    advisories.extend(kplhiv_plan.advisories)
+    for err in kplhiv_plan.errors:
         issues.append(
             ValidationIssue(
                 file_name=fname,
                 check_name="KPLHIV Column Structure",
-                expected=f"Exactly {EXPECTED_KPLHIV_COLS} columns on KPLHIV Row 3",
-                actual=f"{hmap.kplhiv_max_col} columns detected",
-                corrective_action="Verify the KPLHIV sheet matches the approved 72-column KP SR template without added or deleted columns.",
+                expected=f"{EXPECTED_KPLHIV_COLS} canonical columns on KPLHIV Row 3",
+                actual=err,
+                corrective_action="Verify the KPLHIV sheet contains all required template columns without deleting or reordering them.",
             )
         )
 
-    # Check 4: Period & month-block resolution on Register
+    # Check 4: Period & month-block resolution on Register (drops unnamed/non-template alien columns)
     period_plan = resolve_period_selection(hmap, ctx.reporting_period)
     advisories.extend(period_plan.advisories)
     for err in period_plan.errors:
@@ -304,6 +309,7 @@ def validate_sr_workbook(
             source_register_cols=hmap.register_max_col,
             source_kplhiv_cols=hmap.kplhiv_max_col,
             period_plan=period_plan,
+            kplhiv_plan=kplhiv_plan,
             issues=issues,
             advisories=advisories,
             header_map=hmap,
@@ -331,6 +337,7 @@ def validate_sr_workbook(
             source_register_cols=hmap.register_max_col,
             source_kplhiv_cols=hmap.kplhiv_max_col,
             period_plan=period_plan,
+            kplhiv_plan=kplhiv_plan,
             issues=issues,
             advisories=advisories,
             header_map=hmap,
@@ -360,7 +367,7 @@ def validate_sr_workbook(
         p, hmap.register_sheet, period_plan.fixed_col_indices_0based, "Register"
     )
     kp_formula_errs = _scan_raw_formula_errors(
-        p, hmap.kplhiv_sheet, list(range(min(11, hmap.kplhiv_max_col))), "KPLHIV"
+        p, hmap.kplhiv_sheet, kplhiv_plan.col_indices_0based[:10], "KPLHIV"
     )
     all_formula_errs = reg_formula_errs + kp_formula_errs
     if all_formula_errs:
@@ -480,6 +487,7 @@ def validate_sr_workbook(
         valid_kplhiv_rows=len(kp_valid),
         typologies_detected=detected_typs,
         period_plan=period_plan,
+        kplhiv_plan=kplhiv_plan,
         issues=issues,
         advisories=advisories,
         header_map=hmap,

@@ -149,6 +149,8 @@ class WorkbookHeaderMap:
     reg_row2: list[Any] = field(default_factory=list)
     reg_row3: list[str] = field(default_factory=list)
     kplhiv_row3: list[str] = field(default_factory=list)
+    reg_unnamed_samples: dict[int, list[Any]] = field(default_factory=dict)
+    kplhiv_unnamed_samples: dict[int, list[Any]] = field(default_factory=dict)
     merged_ranges_count: int = 0
 
 
@@ -168,6 +170,35 @@ class MonthBlock:
         return len(self.col_indices_0based)
 
 
+@dataclass(frozen=True)
+class DroppedAlienColumn:
+    """Single non-template (unnamed or extra named) column dropped during SR resolution."""
+
+    col_1based: int
+    header: str
+    location: str  # e.g. "Register (Fixed)", "Register (July)", "Register (Trailing)", "KPLHIV"
+
+    def display_label(self) -> str:
+        return f"Col {self.col_1based} '{self.header}' [{self.location}]"
+
+
+@dataclass
+class KplhivColumnPlan:
+    """Resolved 71 canonical non-Region column positions for the mandatory KPLHIV worksheet."""
+
+    col_indices_0based: list[int]  # 71 canonical KPLHIV columns (excluding S/N or Region)
+    source_has_serial_col: bool
+    source_has_region_col: bool
+    dropped_alien_cols: list[DroppedAlienColumn] = field(default_factory=list)
+    recovered_unnamed_cols: list[tuple[int, str]] = field(default_factory=list)
+    advisories: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def is_valid(self) -> bool:
+        return len(self.errors) == 0 and len(self.col_indices_0based) == EXPECTED_KPLHIV_COLS - 1
+
+
 @dataclass
 class PeriodSelectionPlan:
     """Result of resolving 12 monthly blocks and selecting the 6 target-period blocks."""
@@ -179,6 +210,8 @@ class PeriodSelectionPlan:
     all_month_blocks: list[MonthBlock]
     selected_blocks: list[MonthBlock]
     removed_blocks: list[MonthBlock]
+    dropped_alien_cols: list[DroppedAlienColumn] = field(default_factory=list)
+    recovered_unnamed_cols: list[tuple[int, str]] = field(default_factory=list)
     advisories: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -220,9 +253,22 @@ class SRFileValidationResult:
     valid_kplhiv_rows: int = 0
     typologies_detected: list[str] = field(default_factory=list)
     period_plan: PeriodSelectionPlan | None = None
+    kplhiv_plan: KplhivColumnPlan | None = None
     issues: list[ValidationIssue] = field(default_factory=list)
     advisories: list[str] = field(default_factory=list)
     header_map: WorkbookHeaderMap | None = None
+
+    @property
+    def total_dropped_alien_cols(self) -> int:
+        reg_n = len(self.period_plan.dropped_alien_cols) if self.period_plan else 0
+        kp_n = len(self.kplhiv_plan.dropped_alien_cols) if self.kplhiv_plan else 0
+        return reg_n + kp_n
+
+    @property
+    def total_recovered_unnamed_cols(self) -> int:
+        reg_n = len(self.period_plan.recovered_unnamed_cols) if self.period_plan else 0
+        kp_n = len(self.kplhiv_plan.recovered_unnamed_cols) if self.kplhiv_plan else 0
+        return reg_n + kp_n
 
 
 @dataclass

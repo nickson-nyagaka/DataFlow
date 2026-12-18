@@ -17,7 +17,10 @@ from core.sr_consolidation.models import (
     SRConsolidationResult,
     SRWorkflowState,
 )
-from core.sr_consolidation.period_resolver import resolve_period_selection
+from core.sr_consolidation.period_resolver import (
+    resolve_kplhiv_columns,
+    resolve_period_selection,
+)
 from core.sr_consolidation.pipeline_bridge import run_regional_review_pipeline
 from core.sr_consolidation.transformer import (
     normalize_typology_label,
@@ -40,6 +43,7 @@ __all__ = [
     "export_consolidated_sr_workbook",
     "inspect_sr_workbook_headers",
     "normalize_typology_label",
+    "resolve_kplhiv_columns",
     "resolve_period_selection",
     "run_regional_review_pipeline",
     "transform_sr_kplhiv",
