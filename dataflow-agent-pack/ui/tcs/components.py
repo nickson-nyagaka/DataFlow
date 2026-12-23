@@ -249,7 +249,9 @@ def render_tcs_national_disagg_table(df: pd.DataFrame, *, table_key: str) -> Non
         f'<th rowspan="3" style="{th_base}">Region</th>'
         f'<th rowspan="3" style="{th_base}">SR</th>'
         f'<th rowspan="3" style="{th_base}">County</th>'
+        f'<th rowspan="3" style="{th_base}">Cummulative Cohort</th>'
         f'<th colspan="11" style="{th_base}">Reached (Return to Care + Self TO)</th>'
+        f'<th rowspan="3" style="{th_base}">Cummulative Total</th>'
         "</tr>"
         "<tr>"
         f'<th colspan="2" style="{th_base}">GP</th>'
@@ -272,10 +274,11 @@ def render_tcs_national_disagg_table(df: pd.DataFrame, *, table_key: str) -> Non
     )
 
     col_order = [
-        "No", "Region", "SR", "County",
+        "No", "Region", "SR", "County", "Cummulative Cohort",
         "GP — Male", "GP — Female", "AYP — Male", "AYP — Female",
         "FSW — Female", "MSM — Male", "PWID — Male", "PWID — Female",
         "PMTCT — Female", "VP — Male", "VP — Female",
+        "Cummulative Total",
     ]
     body_rows = []
     for r_idx, (_, row) in enumerate(df.iterrows()):
@@ -287,7 +290,7 @@ def render_tcs_national_disagg_table(df: pd.DataFrame, *, table_key: str) -> Non
             val = row.get(col, "")
             is_num = c_pos >= 4
             align = "right" if is_num else ("center" if c_pos == 0 else "left")
-            fw = "700" if is_tot else "400"
+            fw = "700" if (is_tot or c_pos in (4, 16)) else "400"
             if is_num:
                 try:
                     n_val = int(val)
@@ -376,18 +379,37 @@ def render_tcs_analysis_results(result: TCSAnalysisResult, *, key_prefix: str) -
                 st.success("No TCS data quality exceptions detected.", icon="✅")
             else:
                 st.markdown("##### Flagged Client-Level DQA Exceptions")
-                srs = sorted(result.dqa_exceptions_df["SR Name"].dropna().unique().tolist())
-                if len(srs) > 1:
-                    sel_sr = st.selectbox(
-                        "Filter exceptions by SR Name",
-                        options=["All SRs", *srs],
+                import re as _re
+
+                def _msg_category(msg: str) -> str:
+                    s = str(msg or "").strip()
+                    # Strip client-specific dates/day counts like "(28/10/2026)" and "(+83 days)"
+                    s = _re.sub(r"\s*\(\d{2}/\d{2}/\d{4}\)", "", s)
+                    s = _re.sub(r"\s*\(\+[\d,]+\s+days?\)", "", s)
+                    s = _re.sub(r"\s+in\s+[A-Za-z]+\s+\d{4}", "", s)
+                    s = _re.sub(r"\s+'[^']*'", "", s)
+                    s = _re.sub(r"\s+", " ", s).strip().rstrip(".")
+                    return s or "Other"
+
+                msg_cats = result.dqa_exceptions_df["Message"].map(_msg_category)
+                cat_counts = msg_cats.value_counts()
+                if len(cat_counts) > 1:
+                    cat_options = ["All Messages"] + [
+                        f"{cat} ({int(cnt):,})" for cat, cnt in cat_counts.items()
+                    ]
+                    cat_lookup = {
+                        f"{cat} ({int(cnt):,})": cat for cat, cnt in cat_counts.items()
+                    }
+                    sel_msg = st.selectbox(
+                        "Filter exceptions by Message",
+                        options=cat_options,
                         index=0,
-                        key=f"{key_prefix}_dqa_filter",
+                        key=f"{key_prefix}_dqa_msg_filter",
                     )
                     view_dqa = (
                         result.dqa_exceptions_df
-                        if sel_sr == "All SRs"
-                        else result.dqa_exceptions_df[result.dqa_exceptions_df["SR Name"] == sel_sr]
+                        if sel_msg == "All Messages"
+                        else result.dqa_exceptions_df[msg_cats == cat_lookup[sel_msg]]
                     )
                 else:
                     view_dqa = result.dqa_exceptions_df

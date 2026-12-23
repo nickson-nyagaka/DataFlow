@@ -112,12 +112,14 @@ def _write_national_disagg_sheet(
     sex_hdr_font = Font(name="Candara", size=10, bold=True, color="1B4332")
     acct_fmt = '#,##0;(#,##0);"-"'
 
-    # Row 1..3 vertical merges for A..D
+    # Row 1..3 vertical merges for A..E and Q
     vertical_hdrs = [
         (1, "No"),
         (2, "Region"),
         (3, "SR"),
         (4, "County"),
+        (5, "Cummulative Cohort"),
+        (17, "Cummulative Total"),
     ]
     for c_i, title in vertical_hdrs:
         ws.merge_cells(start_row=1, start_column=c_i, end_row=3, end_column=c_i)
@@ -128,24 +130,24 @@ def _write_national_disagg_sheet(
         for rr in range(1, 4):
             ws.cell(rr, c_i).border = _THIN_BORDER
 
-    # E1:O1 Reached (Return to Care + Self TO)
-    ws.merge_cells(start_row=1, start_column=5, end_row=1, end_column=15)
-    c_reach = ws.cell(1, 5, value="Reached (Return to Care + Self TO)")
+    # F1:P1 Reached (Return to Care + Self TO)
+    ws.merge_cells(start_row=1, start_column=6, end_row=1, end_column=16)
+    c_reach = ws.cell(1, 6, value="Reached (Return to Care + Self TO)")
     c_reach.fill = _HEADER_FILL
     c_reach.font = _HEADER_FONT
     c_reach.alignment = Alignment(horizontal="center", vertical="center")
-    for cc in range(5, 16):
+    for cc in range(6, 17):
         ws.cell(1, cc).border = _THIN_BORDER
 
-    # Row 2 typology group headers
+    # Row 2 typology group headers (Cols F..P -> 6..16)
     typ_groups = [
-        (5, 6, "GP"),
-        (7, 8, "AYP"),
-        (9, 9, "FSW"),
-        (10, 10, "MSM"),
-        (11, 12, "PWID"),
-        (13, 13, "PMTCT"),
-        (14, 15, "VP"),
+        (6, 7, "GP"),
+        (8, 9, "AYP"),
+        (10, 10, "FSW"),
+        (11, 11, "MSM"),
+        (12, 13, "PWID"),
+        (14, 14, "PMTCT"),
+        (15, 16, "VP"),
     ]
     for s_c, e_c, lbl in typ_groups:
         if e_c > s_c:
@@ -157,7 +159,7 @@ def _write_national_disagg_sheet(
         for cc in range(s_c, e_c + 1):
             ws.cell(2, cc).border = _THIN_BORDER
 
-    # Row 3 sex headers
+    # Row 3 sex headers (Cols F..P -> 6..16)
     sex_hdrs = [
         "Male", "Female",  # GP
         "Male", "Female",  # AYP
@@ -168,7 +170,7 @@ def _write_national_disagg_sheet(
         "Male", "Female",  # VP
     ]
     for offset, s_lbl in enumerate(sex_hdrs):
-        c_s = ws.cell(3, 5 + offset, value=s_lbl)
+        c_s = ws.cell(3, 6 + offset, value=s_lbl)
         c_s.fill = sex_hdr_fill
         c_s.font = sex_hdr_font
         c_s.alignment = Alignment(horizontal="center", vertical="center")
@@ -181,18 +183,22 @@ def _write_national_disagg_sheet(
     # Data rows (start at Row 4; exclude TOTAL row from df so we write live Excel SUM formulas)
     data_df = df[df["Region"].astype(str).str.upper() != "TOTAL"].reset_index(drop=True)
     col_order = [
-        "No", "Region", "SR", "County",
+        "No", "Region", "SR", "County", "Cummulative Cohort",
         "GP — Male", "GP — Female", "AYP — Male", "AYP — Female",
         "FSW — Female", "MSM — Male", "PWID — Male", "PWID — Female",
         "PMTCT — Female", "VP — Male", "VP — Female",
+        "Cummulative Total",
     ]
     n_data = len(data_df)
     for r_i in range(n_data):
         excel_r = 4 + r_i
         for c_i, col_name in enumerate(col_order, start=1):
-            val = data_df.at[r_i, col_name] if col_name in data_df.columns else 0
+            if c_i == 17:
+                val: Any = f"=SUM(F{excel_r}:P{excel_r})"
+            else:
+                val = data_df.at[r_i, col_name] if col_name in data_df.columns else 0
             cell = ws.cell(excel_r, c_i, value=val)
-            cell.font = _BODY_FONT
+            cell.font = Font(name="Candara", size=10, bold=(c_i in (5, 17)))
             cell.border = _THIN_BORDER
             if c_i >= 5:
                 cell.alignment = Alignment(horizontal="right", vertical="center")
@@ -205,7 +211,7 @@ def _write_national_disagg_sheet(
     # Bottom TOTAL row with live Excel =SUM(...) formulas
     tot_r = 4 + n_data
     last_data_r = tot_r - 1
-    for c_i in range(1, 16):
+    for c_i in range(1, 18):
         cell = ws.cell(tot_r, c_i)
         cell.fill = _TOTAL_FILL
         cell.font = _TOTAL_FONT
@@ -220,8 +226,8 @@ def _write_national_disagg_sheet(
             cell.number_format = acct_fmt
 
     # Auto-fit column widths
-    fixed_widths = {1: 7, 2: 11, 3: 18, 4: 20}
-    for c_i in range(1, 16):
+    fixed_widths = {1: 7, 2: 11, 3: 18, 4: 20, 5: 18, 17: 18}
+    for c_i in range(1, 18):
         col_l = get_column_letter(c_i)
         if c_i in fixed_widths:
             max_len = fixed_widths[c_i]
@@ -232,7 +238,7 @@ def _write_national_disagg_sheet(
         else:
             ws.column_dimensions[col_l].width = 11
 
-    ws.freeze_panes = "E4"
+    ws.freeze_panes = "F4"
     ws.views.sheetView[0].showGridLines = False
 
 

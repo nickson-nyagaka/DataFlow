@@ -390,19 +390,6 @@ def run_tcs_analysis(
         )
     df["_rtbc_flag"] = final_out_norm.isin(TCS_RTBC_NORMALIZED_VALUES).astype(int)
 
-    # Flag unexpected/blank Final Outcome values in DQA
-    blank_fo = final_out_norm.eq("")
-    if blank_fo.any():
-        for idx in df.index[blank_fo][:200]:
-            dqa_list.append(
-                {
-                    "Region": df.at[idx, "region"],
-                    "SR Name": df.at[idx, "sr_name"],
-                    "CCC Number": _norm_str(df.at[idx, "ccc_number"]),
-                    "Message": "Final Outcome is blank.",
-                }
-            )
-
     # 4. Dynamic Latest-Populated-Month Retention (per-SR aware for multi-SR Regional Review)
     sr_retention_months: dict[str, str | None] = {}
     effective_status = pd.Series([""] * len(df), index=df.index, dtype="object")
@@ -594,6 +581,7 @@ def run_tcs_analysis(
             "Region": df["region"],
             "SR": df["sr_name"],
             "County": df["county"],
+            "Cummulative Cohort": 1,
         },
         index=df.index,
     )
@@ -601,16 +589,18 @@ def run_tcs_analysis(
         disagg_work[col_lbl] = (reached_mask & (typ_u == t_code) & (sex_short == s_code)).astype(int)
 
     reached_only_cols = [c for c, _, _ in disagg_specs]
+    num_cols = ["Cummulative Cohort"] + reached_only_cols
     disagg_grp = (
-        disagg_work.groupby(["Region", "SR", "County"], dropna=False, as_index=False)[reached_only_cols]
+        disagg_work.groupby(["Region", "SR", "County"], dropna=False, as_index=False)[num_cols]
         .sum()
         .sort_values(["SR", "County", "Region"])
         .reset_index(drop=True)
     )
+    disagg_grp["Cummulative Total"] = disagg_grp[reached_only_cols].sum(axis=1).astype(int)
     disagg_grp.insert(0, "No", range(1, len(disagg_grp) + 1))
 
     tot_disagg: dict[str, Any] = {"No": "", "Region": "TOTAL", "SR": "", "County": ""}
-    for nc in reached_only_cols:
+    for nc in num_cols + ["Cummulative Total"]:
         tot_disagg[nc] = int(disagg_grp[nc].sum())
     national_disagg_summary = pd.concat(
         [disagg_grp, pd.DataFrame([tot_disagg])], ignore_index=True

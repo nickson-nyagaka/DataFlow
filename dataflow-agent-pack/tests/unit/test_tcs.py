@@ -187,8 +187,8 @@ class TestTCSNotebookEquivalence:
         # Verify styled summary Excel export (including National Reached by Typology & Sex 3-row merged sheet)
         nd_df = res_jd.national_disagg_summary
         assert len(nd_df) == 2  # CONPHAK Kwale + TOTAL
-        assert "Cummulative Cohort" not in nd_df.columns
-        assert "Cummulative Total" not in nd_df.columns
+        assert int(nd_df.iloc[0]["Cummulative Cohort"]) == 599
+        assert int(nd_df.iloc[0]["Cummulative Total"]) == 598
         assert int(nd_df.iloc[0]["GP — Male"]) + int(nd_df.iloc[0]["GP — Female"]) == 518
         assert int(nd_df.iloc[0]["AYP — Male"]) + int(nd_df.iloc[0]["AYP — Female"]) == 73
         assert int(nd_df.iloc[0]["PMTCT — Female"]) == 7
@@ -200,9 +200,13 @@ class TestTCSNotebookEquivalence:
         assert "Reached by Typology & Sex" in wb.sheetnames
         assert wb["TCS Summary"].cell(2, 1).font.name == "Candara"
         ws_nd = wb["Reached by Typology & Sex"]
-        assert ws_nd.max_column == 15
-        assert ws_nd.cell(1, 5).value == "Reached (Return to Care + Self TO)"
+        assert ws_nd.max_column == 17
+        assert ws_nd.cell(1, 5).value == "Cummulative Cohort"
+        assert ws_nd.cell(1, 6).value == "Reached (Return to Care + Self TO)"
+        assert ws_nd.cell(1, 17).value == "Cummulative Total"
+        assert ws_nd.cell(4, 17).value == "=SUM(F4:P4)"
         assert ws_nd.cell(5, 5).value == "=SUM(E4:E4)"
+        assert ws_nd.cell(5, 17).value == "=SUM(Q4:Q4)"
         wb.close()
 
         # Verify cleaned TCS export uses official reference/TCS Template.xlsx formatting
