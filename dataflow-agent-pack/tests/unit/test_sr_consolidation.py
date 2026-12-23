@@ -444,15 +444,24 @@ class TestSRTemplateTransformAndValidation:
 
 
 def test_gateway_exposes_regional_review_module() -> None:
-    """Home Page Gateway exposes Regional Review button & launches isolated module cleanly."""
+    """Two-card Home Page exposes Regional Review -> KP Multi-SR module cleanly."""
     from streamlit.testing.v1 import AppTest
 
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=60)
     at.run()
     assert not at.exception
-    rr_btn = next((b for b in at.button if "Regional Review" in b.label), None)
-    assert rr_btn is not None, f"Regional Review button missing from {[b.label for b in at.button]}"
-    rr_btn.click()
+    # Stage 1: Home page has National Review and Regional Review cards
+    open_reg = next((b for b in at.button if "Open Regional Review" in b.label), None)
+    assert open_reg is not None, f"Open Regional Review button missing from {[b.label for b in at.button]}"
+    open_reg.click()
+    at.run()
+    assert not at.exception
+    assert at.session_state.get("gateway_scope") == "REGIONAL"
+
+    # Stage 2: Regional Review module picker exposes Regional KP, AGYW, Regional TCS, RDQA
+    kp_reg_btn = next((b for b in at.button if "Launch Regional KP Module" in b.label), None)
+    assert kp_reg_btn is not None, f"Regional KP button missing from {[b.label for b in at.button]}"
+    kp_reg_btn.click()
     at.run()
     assert not at.exception
     assert at.session_state.get("active_module") == "REGIONAL_REVIEW"

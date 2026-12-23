@@ -30,6 +30,19 @@ from ui.theme import (
 )
 
 
+def _gateway_card(key: str):
+    """Render an equal-height Gateway card using native Streamlit stretch + distribute."""
+    try:
+        return st.container(
+            border=True,
+            key=key,
+            height="stretch",
+            vertical_alignment="distribute",
+        )
+    except TypeError:
+        return card_container(key)
+
+
 def main() -> None:
     """Render the DATAFLOW Multi-Module Gateway and active module."""
     st.set_page_config(
@@ -47,11 +60,16 @@ def main() -> None:
         st.session_state["theme_mode"] = "light"
     if "active_module" not in st.session_state:
         st.session_state["active_module"] = None
+    if "gateway_scope" not in st.session_state:
+        st.session_state["gateway_scope"] = None
+    if "tcs_scope" not in st.session_state:
+        st.session_state["tcs_scope"] = "NATIONAL"
 
     active_module = st.session_state.get("active_module")
+    gateway_scope = st.session_state.get("gateway_scope")
 
     # -----------------------------------------------------------------------------
-    # 1. MODULE CHOOSER SCREEN (when active_module is None)
+    # 1. TWO-STAGE PROGRESSIVE GATEWAY (when active_module is None)
     # -----------------------------------------------------------------------------
     if active_module is None:
         with st.sidebar:
@@ -62,49 +80,70 @@ def main() -> None:
             if st.button(toggle_label, use_container_width=True, key="gateway_theme_toggle"):
                 st.session_state["theme_mode"] = "light" if is_dark else "dark"
                 st.rerun()
-
-        st.markdown(
-            hero_html(
-                title="DATAFLOW Multi-Module Gateway",
-                subtitle="Automated cohort ingestion, indicator derivation, Reporting & Analytical Outputs",
-                eyebrow="MULTI-MODULE DATA MANAGEMENT PLATFORM",
-                badges=[
-                    ("🏥 Kenya Red Cross Society", "red"),
-                    ("👥 Key Populations (KP)", "green"),
-                    ("🌸 Adolescents & Young People (AYP)", "charcoal"),
-                    ("🧪 RDQA Sampling & Verification", "green"),
-                    ("🔒 Localhost / 100% Offline", "red"),
-                    ("🌍 Regional Review", "green"),
-                ],
-            ),
-            unsafe_allow_html=True,
-        )
+            if gateway_scope is not None:
+                st.divider()
+                scope_lbl = "National Review" if gateway_scope == "NATIONAL" else "Regional Review"
+                st.caption(f"Current Review Level: **{scope_lbl}**")
+                if st.button("← Back to Home", use_container_width=True, key="sidebar_gateway_back_home"):
+                    st.session_state["gateway_scope"] = None
+                    st.rerun()
 
         st.markdown(
             """
             <style>
-            .df-gateway-card-body {
-                min-height: 340px;
+            /* Stretch all Gateway card columns to equal height at any viewport / sidebar width */
+            [class*="st-key-sec_review_level_chooser"] [data-testid="stHorizontalBlock"],
+            [class*="st-key-sec_national_module_chooser"] [data-testid="stHorizontalBlock"],
+            [class*="st-key-sec_regional_module_chooser"] [data-testid="stHorizontalBlock"] {
+                align-items: stretch !important;
+            }
+            [class*="st-key-sec_review_level_chooser"] [data-testid="stColumn"],
+            [class*="st-key-sec_national_module_chooser"] [data-testid="stColumn"],
+            [class*="st-key-sec_regional_module_chooser"] [data-testid="stColumn"] {
+                display: flex !important;
+                flex-direction: column !important;
+            }
+            [class*="st-key-sec_review_level_chooser"] [data-testid="stColumn"] > div,
+            [class*="st-key-sec_national_module_chooser"] [data-testid="stColumn"] > div,
+            [class*="st-key-sec_regional_module_chooser"] [data-testid="stColumn"] > div,
+            [class*="st-key-card_scope_"],
+            [class*="st-key-card_choose_"],
+            [class*="st-key-card_scope_"] > [data-testid="stVerticalBlockBorderWrapper"],
+            [class*="st-key-card_choose_"] > [data-testid="stVerticalBlockBorderWrapper"],
+            [class*="st-key-card_scope_"] [data-testid="stVerticalBlock"],
+            [class*="st-key-card_choose_"] [data-testid="stVerticalBlock"] {
+                display: flex !important;
+                flex-direction: column !important;
+                flex: 1 1 auto !important;
+                height: 100% !important;
+            }
+            /* Pin the launch button cleanly to the bottom baseline of every card */
+            [class*="st-key-card_scope_"] [data-testid="stElementContainer"]:last-child,
+            [class*="st-key-card_choose_"] [data-testid="stElementContainer"]:last-child {
+                margin-top: auto !important;
+                padding-top: 0.5rem;
+            }
+            .df-gateway-card-body,
+            .df-gateway-card-body-lg {
                 display: flex;
                 flex-direction: column;
+                flex: 1 1 auto;
             }
             .df-gateway-card-title {
-                font-size: 1.25rem;
+                font-size: 1.2rem;
                 font-weight: 700;
                 line-height: 1.3;
-                min-height: 3.3rem;
                 margin: 0 0 0.5rem 0;
             }
             .df-gateway-card-sub {
                 font-size: 0.92rem;
-                line-height: 1.4;
-                min-height: 2.6rem;
+                line-height: 1.45;
                 margin: 0 0 0.65rem 0;
             }
             .df-gateway-card-list {
                 margin: 0 0 0.75rem 1.15rem;
                 padding: 0;
-                font-size: 0.92rem;
+                font-size: 0.91rem;
                 line-height: 1.5;
             }
             .df-gateway-card-list li {
@@ -115,95 +154,300 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
-        with section_container("sec_module_chooser"):
-            st.subheader("Select Program Module to Launch")
-            st.caption("Choose population module you want to work on.")
+        # ---- STAGE 1: Clean 2-Card Home Page (National Review vs Regional Review) ----
+        if gateway_scope is None:
+            st.markdown(
+                hero_html(
+                    title="DATAFLOW Multi-Module Gateway",
+                    subtitle="Automated cohort ingestion, indicator derivation, Reporting & Analytical Outputs",
+                    eyebrow="MULTI-MODULE DATA MANAGEMENT PLATFORM",
+                    badges=[
+                        ("🏥 Kenya Red Cross Society", "red"),
+                        ("📊 National & Regional Reviews", "green"),
+                    ],
+                ),
+                unsafe_allow_html=True,
+            )
 
-            col1, col2, col3 = st.columns(3, gap="medium")
+            with section_container("sec_review_level_chooser"):
+                st.subheader("Select Review Level")
+                st.caption("Choose whether you are conducting a National Review or a Regional Review.")
 
-            with col1:
-                with card_container("card_choose_kp"):
-                    st.markdown(
-                        """
-                        <div class="df-gateway-card-body">
-                            <div class="df-gateway-card-title">👥 Key Populations (KP)</div>
-                            <p class="df-gateway-card-sub"><strong>Target Cohorts:</strong> FSW, MSM, PWID, TG, VP.</p>
-                            <ul class="df-gateway-card-list">
-                                <li>Full Global Fund Kenya KP register parsing.</li>
-                                <li>Clinical encounter validation &amp; KPLHIV cascades.</li>
-                                <li>Quarterly (Q1/Q2) and Semi-Annual (SEM) reporting cycles.</li>
-                                <li>Individual typology OR 5-dataset Multi-Typology Consolidation.</li>
-                            </ul>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                    if st.button("Launch Key Populations Module ➡️", type="primary", use_container_width=True, key="btn_launch_kp"):
-                        st.session_state["active_module"] = "KP"
-                        st.session_state["kp_processing_mode"] = None
+                col_nat, col_reg = st.columns(2, gap="large")
+
+                with col_nat:
+                    with _gateway_card("card_scope_national"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body-lg">
+                                <div class="df-gateway-card-title">🇰🇪 National Review</div>
+                                <p class="df-gateway-card-sub"><strong>National cohort analysis, multi-typology consolidation &amp; reporting.</strong></p>
+                                <ul class="df-gateway-card-list">
+                                    <li><strong>Key Populations (KP)</strong> — Individual typology &amp; 5-dataset Multi-Typology Consolidation.</li>
+                                    <li><strong>Adolescents &amp; Young People (AYP / AGYW)</strong> — Dual-tracker &amp; flat summary analytics.</li>
+                                    <li><strong>Treatment Care and Support (TCS)</strong> — National defaulter tracing &amp; PLHIV retention summary.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            "Open National Review ➡️",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_open_national_review",
+                        ):
+                            st.session_state["gateway_scope"] = "NATIONAL"
+                            st.rerun()
+
+                with col_reg:
+                    with _gateway_card("card_scope_regional"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body-lg">
+                                <div class="df-gateway-card-title">🌍 Regional Review</div>
+                                <p class="df-gateway-card-sub"><strong>Regional multi-SR consolidation, cohort review &amp; RDQA verification.</strong></p>
+                                <ul class="df-gateway-card-list">
+                                    <li><strong>Key Populations (KP)</strong> — Multi-SR 12-month workbook consolidation (655 → 337 cols).</li>
+                                    <li><strong>Adolescents &amp; Young People (AYP / AGYW)</strong> — Regional cohort review &amp; summary exports.</li>
+                                    <li><strong>Treatment Care and Support (TCS)</strong> — Multi-SR consolidation with Region assignment.</li>
+                                    <li><strong>RDQA Sampling &amp; Verification</strong> — Stratified PE sampling &amp; RDQA template export.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            "Open Regional Review ➡️",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_open_regional_review",
+                        ):
+                            st.session_state["gateway_scope"] = "REGIONAL"
+                            st.rerun()
+
+        # ---- STAGE 2A: National Review Module Picker (KP, AGYW, TCS National) ----
+        elif gateway_scope == "NATIONAL":
+            st.markdown(
+                hero_html(
+                    title="National Review — Select Program Module",
+                    subtitle="National cohort analytics, multi-typology consolidation, and programme reporting",
+                    eyebrow="DATAFLOW • NATIONAL REVIEW",
+                    badges=[
+                        ("🏥 Kenya Red Cross Society", "red"),
+                        ("🇰🇪 National Review", "green"),
+                    ],
+                ),
+                unsafe_allow_html=True,
+            )
+
+            with section_container("sec_national_module_chooser"):
+                hdr_l, hdr_r = st.columns([4, 1], vertical_alignment="center")
+                with hdr_l:
+                    st.subheader("National Review Modules")
+                    st.caption("Select a programme module to launch.")
+                with hdr_r:
+                    if st.button("← Back to Home", use_container_width=True, key="btn_nat_back_home"):
+                        st.session_state["gateway_scope"] = None
                         st.rerun()
 
-            with col2:
-                with card_container("card_choose_ayp"):
-                    st.markdown(
-                        """
-                        <div class="df-gateway-card-body">
-                            <div class="df-gateway-card-title">🌸 Adolescents &amp; Young People (AYP / AGYW)</div>
-                            <p class="df-gateway-card-sub"><strong>Target Cohorts:</strong> Adolescents &amp; Young People, AGYW.</p>
-                            <ul class="df-gateway-card-list">
-                                <li>Dual-tracker ingestion: Integrated Tracker &amp; AYPLHIV.</li>
-                                <li>Defined Package, HTS, PrEP, and SRH service derivation.</li>
-                                <li>Full AGYW 3-indicator demographic disaggregated pivot.</li>
-                                <li>Standalone flat SR summary export with dynamic formulas.</li>
-                            </ul>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                    if st.button("Launch AYP / AGYW Module ➡️", type="primary", use_container_width=True, key="btn_launch_ayp"):
-                        st.session_state["active_module"] = "AYP"
+                col1, col2, col3 = st.columns(3, gap="medium")
+
+                with col1:
+                    with _gateway_card("card_choose_kp"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body">
+                                <div class="df-gateway-card-title">👥 Key Populations (KP)</div>
+                                <p class="df-gateway-card-sub"><strong>Target Cohorts:</strong> FSW, MSM, PWID, TG, VP.</p>
+                                <ul class="df-gateway-card-list">
+                                    <li>Full Global Fund Kenya KP register parsing.</li>
+                                    <li>Clinical encounter validation &amp; KPLHIV cascades.</li>
+                                    <li>Quarterly (Q1/Q2) and Semi-Annual (SEM) reporting cycles.</li>
+                                    <li>Individual typology OR 5-dataset Multi-Typology Consolidation.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button("Launch Key Populations Module ➡️", type="primary", use_container_width=True, key="btn_launch_kp"):
+                            st.session_state["active_module"] = "KP"
+                            st.session_state["kp_processing_mode"] = None
+                            st.rerun()
+
+                with col2:
+                    with _gateway_card("card_choose_ayp"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body">
+                                <div class="df-gateway-card-title">🌸 Adolescents &amp; Young People (AYP / AGYW)</div>
+                                <p class="df-gateway-card-sub"><strong>Target Cohorts:</strong> Adolescents &amp; Young People, AGYW.</p>
+                                <ul class="df-gateway-card-list">
+                                    <li>Dual-tracker ingestion: Integrated Tracker &amp; AYPLHIV.</li>
+                                    <li>Defined Package, HTS, PrEP, and SRH service derivation.</li>
+                                    <li>Full AGYW 3-indicator demographic disaggregated pivot.</li>
+                                    <li>Standalone flat SR summary export with dynamic formulas.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button("Launch AYP / AGYW Module ➡️", type="primary", use_container_width=True, key="btn_launch_ayp"):
+                            st.session_state["active_module"] = "AYP"
+                            st.rerun()
+
+                with col3:
+                    with _gateway_card("card_choose_tcs_national"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body">
+                                <div class="df-gateway-card-title">💊 Treatment Care and Support (TCS)</div>
+                                <p class="df-gateway-card-sub"><strong>National Defaulter Tracing &amp; PLHIV Retention.</strong></p>
+                                <ul class="df-gateway-card-list">
+                                    <li>Single consolidated TCS workbook ingestion &amp; validation.</li>
+                                    <li>Excel-date reporting-period detection (<code>Jan–Jun</code> / <code>Jul–Dec</code>).</li>
+                                    <li>Dynamic latest-populated-month retention &amp; RTBC summary.</li>
+                                    <li>Exports <code>TCS Summary_&lt;period&gt;.xlsx</code> &amp; cleaned dataset.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button("Launch TCS Module ➡️", type="primary", use_container_width=True, key="btn_launch_tcs_nat"):
+                            st.session_state["tcs_scope"] = "NATIONAL"
+                            st.session_state["active_module"] = "TCS"
+                            st.rerun()
+
+        # ---- STAGE 2B: Regional Review Module Picker (KP Multi-SR, AGYW, TCS Regional, RDQA) ----
+        elif gateway_scope == "REGIONAL":
+            st.markdown(
+                hero_html(
+                    title="Regional Review — Select Program Module",
+                    subtitle="Regional multi-SR consolidation, cohort review, and RDQA verification",
+                    eyebrow="DATAFLOW • REGIONAL REVIEW",
+                    badges=[
+                        ("🏥 Kenya Red Cross Society", "red"),
+                        ("🌍 Regional Review", "green"),
+                    ],
+                ),
+                unsafe_allow_html=True,
+            )
+
+            with section_container("sec_regional_module_chooser"):
+                hdr_l, hdr_r = st.columns([4, 1], vertical_alignment="center")
+                with hdr_l:
+                    st.subheader("Regional Review Modules")
+                    st.caption("Select a regional programme module to launch.")
+                with hdr_r:
+                    if st.button("← Back to Home", use_container_width=True, key="btn_reg_back_home"):
+                        st.session_state["gateway_scope"] = None
                         st.rerun()
 
-            with col3:
-                with card_container("card_choose_rdqa"):
-                    st.markdown(
-                        """
-                        <div class="df-gateway-card-body">
-                            <div class="df-gateway-card-title">🧪 RDQA Sampling</div>
-                            <p class="df-gateway-card-sub"><strong>Programme Verification &amp; Rapid Data Quality Assessment.</strong></p>
-                            <ul class="df-gateway-card-list">
-                                <li>Independent typology-first &amp; multi-module workflow (FSW, MSM, PWID, TG, AGYW, VP).</li>
-                                <li>Stratified PE cluster sampling &amp; manual AG Grid selection.</li>
-                                <li>Locked sample versions, integrity checks &amp; indicator verification.</li>
-                                <li>Automated RDQA template &amp; sampled dataset Excel exports.</li>
-                            </ul>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                    if st.button("Launch RDQA Sampling ➡️", type="primary", use_container_width=True, key="btn_launch_rdqa"):
-                        st.session_state["active_module"] = "RDQA"
-                        st.rerun()
+                r1_col1, r1_col2 = st.columns(2, gap="medium")
 
-            st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-            with card_container("card_choose_regional_review"):
-                rr_left, rr_right = st.columns([3, 1], vertical_alignment="center")
-                with rr_left:
-                    st.markdown("### 🌍 Regional Review — Multi-SR Data Consolidation")
-                    st.caption(
-                        "Consolidate multiple SR 12-month KP workbooks (655 → 337 columns) for a selected "
-                        "Reporting Period, Region, and Typology with all-or-nothing validation, duplicate-UIC "
-                        "exclusion, Register ↔ KPLHIV reconciliation, and full DataFlow analytics."
-                    )
-                with rr_right:
-                    if st.button(
-                        "Regional Review ➡️",
-                        type="primary",
-                        use_container_width=True,
-                        key="btn_launch_regional_review",
-                    ):
-                        st.session_state["active_module"] = "REGIONAL_REVIEW"
-                        st.rerun()
+                with r1_col1:
+                    with _gateway_card("card_choose_regional_kp"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body">
+                                <div class="df-gateway-card-title">👥 Key Populations (KP) — Multi-SR Consolidation</div>
+                                <p class="df-gateway-card-sub"><strong>Consolidate 12-Month KP SR Workbooks (655 → 337 cols).</strong></p>
+                                <ul class="df-gateway-card-list">
+                                    <li>All-or-nothing SR validation, alien-column dropping &amp; unnamed-column recovery.</li>
+                                    <li>Duplicate-UIC exclusion &amp; Register ↔ KPLHIV reconciliation.</li>
+                                    <li>Full DataFlow DQA, Dashboard, Analytics &amp; official template exports.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            "Launch Regional KP Module ➡️",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_launch_regional_review",
+                        ):
+                            st.session_state["active_module"] = "REGIONAL_REVIEW"
+                            st.rerun()
+
+                with r1_col2:
+                    with _gateway_card("card_choose_regional_ayp"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body">
+                                <div class="df-gateway-card-title">🌸 Adolescents &amp; Young People (AYP / AGYW)</div>
+                                <p class="df-gateway-card-sub"><strong>Regional AGYW Cohort Ingestion, Analytics &amp; Exports.</strong></p>
+                                <ul class="df-gateway-card-list">
+                                    <li>Dual-tracker ingestion: Integrated Tracker &amp; AYPLHIV.</li>
+                                    <li>Defined Package, HTS, PrEP, and SRH service derivation.</li>
+                                    <li>AGYW demographic pivot, flat SR summary &amp; cleaned template exports.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            "Launch AYP / AGYW Module ➡️",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_launch_regional_ayp",
+                        ):
+                            st.session_state["active_module"] = "AYP"
+                            st.rerun()
+
+                st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+                r2_col1, r2_col2 = st.columns(2, gap="medium")
+
+                with r2_col1:
+                    with _gateway_card("card_choose_regional_tcs"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body">
+                                <div class="df-gateway-card-title">💊 Treatment Care and Support (TCS) — Multi-SR</div>
+                                <p class="df-gateway-card-sub"><strong>Regional Multi-SR Defaulter Tracing &amp; PLHIV Retention.</strong></p>
+                                <ul class="df-gateway-card-list">
+                                    <li>Select Region (<code>COR</code>, <code>LER</code>, <code>NRR</code>, <code>NER</code>, <code>WKR</code>) — auto-populated onto SR files.</li>
+                                    <li>Independent per-SR validation, CCC + DOB deduplication &amp; reconciliation.</li>
+                                    <li>Dynamic latest-month retention, <code>TCS Summary</code> &amp; official template export.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            "Launch Regional TCS Module ➡️",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_launch_tcs_reg",
+                        ):
+                            st.session_state["tcs_scope"] = "REGIONAL"
+                            st.session_state["active_module"] = "TCS"
+                            st.rerun()
+
+                with r2_col2:
+                    with _gateway_card("card_choose_rdqa"):
+                        st.markdown(
+                            """
+                            <div class="df-gateway-card-body">
+                                <div class="df-gateway-card-title">🧪 RDQA Sampling &amp; Verification</div>
+                                <p class="df-gateway-card-sub"><strong>Regional Rapid Data Quality Assessment &amp; Sampling.</strong></p>
+                                <ul class="df-gateway-card-list">
+                                    <li>Independent typology-first &amp; multi-module workflow (FSW, MSM, PWID, TG, AGYW, VP).</li>
+                                    <li>Stratified PE cluster sampling &amp; manual AG Grid selection.</li>
+                                    <li>Locked sample versions, indicator verification &amp; official RDQA template export.</li>
+                                </ul>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            "Launch RDQA Sampling ➡️",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_launch_rdqa",
+                        ):
+                            st.session_state["active_module"] = "RDQA"
+                            st.rerun()
 
         st.markdown(footer_html(), unsafe_allow_html=True)
         st.stop()
@@ -727,6 +971,82 @@ def main() -> None:
                 """,
                 unsafe_allow_html=True,
             )
+
+        pg = st.navigation(pages)
+        pg.run()
+
+    # -----------------------------------------------------------------------------
+    # 5. ACTIVE MODULE: TREATMENT CARE AND SUPPORT (TCS)
+    # -----------------------------------------------------------------------------
+    elif active_module == "TCS":
+        tcs_scope = st.session_state.get("tcs_scope") or (
+            "REGIONAL" if gateway_scope == "REGIONAL" else "NATIONAL"
+        )
+        if tcs_scope == "REGIONAL":
+            tcs_pages = [
+                st.Page(
+                    "ui/tcs/regional_review.py",
+                    title="TCS Regional Review",
+                    icon=":material/public:",
+                    default=True,
+                ),
+            ]
+            tcs_scope_label = "Regional Review"
+        else:
+            tcs_pages = [
+                st.Page(
+                    "ui/tcs/national_review.py",
+                    title="TCS National Review",
+                    icon=":material/flag:",
+                    default=True,
+                ),
+            ]
+            tcs_scope_label = "National Review"
+
+        pages = {
+            "Treatment Care and Support": tcs_pages,
+            "System": [
+                st.Page("ui/about.py", title="About", icon=":material/info:"),
+            ],
+        }
+
+        with st.sidebar:
+            st.markdown(f"### 💊 DATAFLOW — TCS ({tcs_scope_label})")
+            st.caption("Treatment Care and Support\n\n**Kenya Red Cross Society**")
+
+            is_dark = (st.session_state.get("theme_mode", "light") == "dark")
+            toggle_label = f"{'☀️ Light Mode' if is_dark else '🌙 Dark Mode'}"
+            if st.button(toggle_label, use_container_width=True, key="tcs_launcher_theme_toggle"):
+                st.session_state["theme_mode"] = "light" if is_dark else "dark"
+                st.rerun()
+
+            st.divider()
+
+            st.markdown("#### 🔀 Active Module: **TCS**")
+            if st.session_state.get("tcs_confirm_switch_module"):
+                st.warning("Switching modules will clear unsaved TCS session data.", icon="⚠️")
+                c_yes, c_no = st.columns(2)
+                with c_yes:
+                    if st.button("Confirm", type="primary", use_container_width=True, key="tcs_btn_confirm_switch"):
+                        st.session_state.pop("tcs_national_state", None)
+                        st.session_state.pop("tcs_regional_state", None)
+                        st.session_state["active_module"] = None
+                        st.session_state["tcs_confirm_switch_module"] = False
+                        st.rerun()
+                with c_no:
+                    if st.button("Cancel", use_container_width=True, key="tcs_btn_cancel_switch"):
+                        st.session_state["tcs_confirm_switch_module"] = False
+                        st.rerun()
+            else:
+                if st.button("Switch Module 🔀", use_container_width=True, key="tcs_btn_switch_module"):
+                    st.session_state["tcs_confirm_switch_module"] = True
+                    st.rerun()
+
+            st.divider()
+            if st.button("🔄 New TCS Session", use_container_width=True, key="tcs_new_ses_btn"):
+                st.session_state.pop("tcs_national_state", None)
+                st.session_state.pop("tcs_regional_state", None)
+                st.rerun()
 
         pg = st.navigation(pages)
         pg.run()

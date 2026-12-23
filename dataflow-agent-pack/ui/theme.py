@@ -1815,17 +1815,29 @@ def section_container(key: str) -> Any:
         return st.container()
 
 
-def card_container(key: str | None = None) -> Any:
+def card_container(
+    key: str | None = None,
+    *,
+    height: int | str | None = None,
+    vertical_alignment: str | None = None,
+) -> Any:
     """Creates a bordered container for unified card presentations.
 
-    Gracefully handles versions where key or border is not accepted.
+    Gracefully handles versions where key, border, height, or vertical_alignment is not accepted.
     """
+    kwargs: dict[str, Any] = {"border": True}
+    if key:
+        kwargs["key"] = key
+    if height is not None:
+        kwargs["height"] = height
+    if vertical_alignment is not None:
+        kwargs["vertical_alignment"] = vertical_alignment
     try:
-        if key:
-            return st.container(border=True, key=key)
-        return st.container(border=True)
+        return st.container(**kwargs)
     except TypeError:
         try:
+            if key:
+                return st.container(border=True, key=key)
             return st.container(border=True)
         except TypeError:
             return st.container()

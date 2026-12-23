@@ -42,6 +42,7 @@ private_data/
 !dataflow-agent-pack/rdqa/templates/KP_TEMPLATE.xlsx
 !dataflow-agent-pack/rdqa/templates/AGYW Template.xlsx
 !dataflow-agent-pack/rdqa/templates/AYPLHIV Template.xlsx
+!dataflow-agent-pack/rdqa/templates/TCS_TEMPLATE.xlsx
 !rdqa/templates/RDQA Template.xlsx
 
 # Streamlit secrets (STRICT: Never commit)

@@ -41,6 +41,7 @@ private_data/
 !rdqa/templates/KP_TEMPLATE.xlsx
 !rdqa/templates/AGYW Template.xlsx
 !rdqa/templates/AYPLHIV Template.xlsx
+!rdqa/templates/TCS_TEMPLATE.xlsx
 
 # Streamlit secrets (STRICT: Never commit)
 .streamlit/secrets.toml
