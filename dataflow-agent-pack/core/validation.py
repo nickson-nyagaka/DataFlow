@@ -163,6 +163,14 @@ RULE_DEFINITIONS: dict[str, DQARule] = {
         suggested_action="Discontinue PrEP immediately; verify ART linkage and confirmatory testing.",
         sheet_target="Register",
     ),
+    "hiv_pos_turned_neg": DQARule(
+        id="hiv_pos_turned_neg",
+        name="HIV Positive / Known Positive Turned Negative",
+        severity="Critical",
+        description="Clinical status reversal: client documented as HIV Positive or Known Positive (at enrollment or in an earlier month) subsequently tested Negative during the 6-month reporting period.",
+        suggested_action="Verify HIV testing history and confirmatory status with Sub-Recipient; an HIV-positive client cannot revert to HIV-negative.",
+        sheet_target="Register",
+    ),
     "ccc_reg_not_kplhiv": DQARule(
         id="ccc_reg_not_kplhiv",
         name="Register CCC Missing in KPLHIV Sheet",
@@ -475,6 +483,89 @@ def check_prep_on_positive(reg_df: pd.DataFrame, **kwargs: Any) -> list[dict[str
                     "suggested_action": rule.suggested_action,
                 }
             )
+    return records
+
+
+def check_hiv_pos_turned_neg(reg_df: pd.DataFrame, **kwargs: Any) -> list[dict[str, Any]]:
+    """Flags clients who were Positive or Known Positive (at enrollment or an earlier month)
+    and subsequently tested Negative within the 6-month reporting period.
+    """
+    rule = RULE_DEFINITIONS["hiv_pos_turned_neg"]
+    # Preserve DataFrame column order (chronological Month 1 -> Month 6)
+    hiv_cols = [c for c in reg_df.columns if re.match(r"^hiv_tested_results.*", c)]
+    if not hiv_cols:
+        return []
+
+    pos_values = {
+        "positive",
+        "known positive",
+        "known pos",
+        "kp",
+        "p",
+        "pos",
+        "reactive",
+        "newly positive",
+        "new positive",
+    }
+    neg_values = {"negative", "n", "neg", "non-reactive", "non reactive"}
+
+    ever_pos = pd.Series(False, index=reg_df.index)
+    first_pos_label = pd.Series("", index=reg_df.index, dtype="object")
+
+    if "hiv_status_at_enrollment" in reg_df.columns:
+        base_raw = reg_df["hiv_status_at_enrollment"].fillna("").astype(str).str.strip()
+        base_pos = base_raw.str.lower().isin(pos_values)
+        ever_pos |= base_pos
+        first_pos_label = first_pos_label.where(
+            ~base_pos, "Enrollment (" + base_raw + ")"
+        )
+
+    # Track reversal months per row index so each client gets one clear exception record
+    reversals_by_idx: dict[Any, tuple[str, list[str]]] = {}
+    for month_idx, h_col in enumerate(hiv_cols, start=1):
+        raw_s = reg_df[h_col].fillna("").astype(str).str.strip()
+        low_s = raw_s.str.lower()
+        is_neg = low_s.isin(neg_values)
+        is_pos = low_s.isin(pos_values)
+
+        rev_mask = ever_pos & is_neg
+        for idx in reg_df.index[rev_mask]:
+            src_lbl = str(first_pos_label.at[idx])
+            m_tag = f"Month {month_idx} ({raw_s.at[idx]})"
+            if idx not in reversals_by_idx:
+                reversals_by_idx[idx] = (src_lbl, [m_tag])
+            else:
+                reversals_by_idx[idx][1].append(m_tag)
+
+        newly_pos = (~ever_pos) & is_pos
+        if newly_pos.any():
+            first_pos_label = first_pos_label.where(
+                ~newly_pos, f"Month {month_idx} (" + raw_s + ")"
+            )
+            ever_pos |= newly_pos
+
+    if not reversals_by_idx:
+        return []
+
+    records: list[dict[str, Any]] = []
+    uic_s = _get_uic_series(reg_df)
+    for idx, (src_lbl, neg_months) in reversals_by_idx.items():
+        region, sr_name, county = _get_geo_fields(reg_df, idx)
+        records.append(
+            {
+                "rule_id": rule.id,
+                "rule_name": rule.name,
+                "severity": rule.severity,
+                "sheet": "Register",
+                "row_index": idx,
+                "uic": uic_s.get(idx, ""),
+                "region": region,
+                "sr_name": sr_name,
+                "county": county,
+                "offending_columns": f"{src_lbl} -> {', '.join(neg_months)}",
+                "suggested_action": rule.suggested_action,
+            }
+        )
     return records
 
 
@@ -806,6 +897,7 @@ def run_dqa(
     # 3. Clinical Inconsistencies
     all_exceptions.extend(check_hiv_neg_on_art(register_df))
     all_exceptions.extend(check_prep_on_positive(register_df))
+    all_exceptions.extend(check_hiv_pos_turned_neg(register_df))
     all_exceptions.extend(check_hiv_pos_no_art(register_df))
     all_exceptions.extend(check_tb_unscreened(register_df))
     all_exceptions.extend(check_sti_unscreened(register_df))

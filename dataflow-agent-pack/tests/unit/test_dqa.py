@@ -709,3 +709,43 @@ def test_block_on_critical_detection():
     res_major = run_dqa(df_major, population="FSW")
     assert res_major.has_critical is False
     assert res_major.severity_counts.get("Major", 0) == 1
+
+
+def test_rule_hiv_pos_turned_neg():
+    """Flags clients who were Positive/Known Positive (at enrollment or earlier month) and turned Negative."""
+    from core.validation import check_hiv_pos_turned_neg
+
+    df = pd.DataFrame(
+        {
+            "kp_vp_unique_identifier_code": ["UIC-1", "UIC-2", "UIC-3", "UIC-4", "UIC-5"],
+            "region": ["NRR"] * 5,
+            "sr_name": ["HWWK"] * 5,
+            "county": ["Nakuru"] * 5,
+            "hiv_status_at_enrollment": [
+                "Known Positive",  # UIC-1: Known Pos -> Neg in Month 3 -> FLAG
+                "Positive",        # UIC-2: Pos at enrollment -> N in Month 1 -> FLAG
+                "Negative",        # UIC-3: Neg -> Pos in Month 2 -> Neg in Month 5 -> FLAG
+                "Negative",        # UIC-4: Neg -> Neg M1 -> Pos M4 -> ND M5 -> OK (seroconversion)
+                "Known Positive",  # UIC-5: Known Pos -> NA/ND all 6 months -> OK
+            ],
+            "hiv_tested_results_p_n_nd_na_": ["NA", "N", "Negative", "Negative", "NA"],
+            "hiv_tested_results_p_n_nd_na_1": ["NA", "NA", "Positive", "ND", "ND"],
+            "hiv_tested_results_p_n_nd_na_2": ["Negative", "NA", "ND", "ND", "NA"],
+            "hiv_tested_results_p_n_nd_na_3": ["NA", "NA", "NA", "Positive", "NA"],
+            "hiv_tested_results_p_n_nd_na_4": ["NA", "NA", "Negative", "ND", "NA"],
+            "hiv_tested_results_p_n_nd_na_5": ["NA", "NA", "NA", "NA", "NA"],
+        }
+    )
+
+    exc = check_hiv_pos_turned_neg(df)
+    flagged_uics = {r["uic"]: r for r in exc}
+    assert set(flagged_uics.keys()) == {"UIC-1", "UIC-2", "UIC-3"}
+    assert all(r["rule_id"] == "hiv_pos_turned_neg" for r in exc)
+    assert all(r["severity"] == "Critical" for r in exc)
+    assert "Enrollment (Known Positive) -> Month 3 (Negative)" == flagged_uics["UIC-1"]["offending_columns"]
+    assert "Enrollment (Positive) -> Month 1 (N)" == flagged_uics["UIC-2"]["offending_columns"]
+    assert "Month 2 (Positive) -> Month 5 (Negative)" == flagged_uics["UIC-3"]["offending_columns"]
+
+    # Also verify run_dqa includes it in exceptions_df and rule_counts
+    res = run_dqa(df, population="FSW")
+    assert res.rule_counts.get("hiv_pos_turned_neg", 0) == 3

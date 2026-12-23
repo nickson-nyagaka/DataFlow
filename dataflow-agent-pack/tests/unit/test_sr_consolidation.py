@@ -79,7 +79,7 @@ def _sample_reg_row(
         4: "Soy",
         5: "Ziwa",
         6: "Hotspot A",
-        7: f"Client {sno}",
+        7: f"Client {uic}",
         8: "0712345678",
         9: uic,
         10: typology,
@@ -465,3 +465,65 @@ def test_gateway_exposes_regional_review_module() -> None:
     at.run()
     assert not at.exception
     assert at.session_state.get("active_module") == "REGIONAL_REVIEW"
+
+
+def test_kp_duplicate_requires_matching_uic_name_and_phone(tmp_path: Path) -> None:
+    """KP drops duplicates ONLY when UIC + Name + Phone all match; UIC-only dups are kept & flagged."""
+    import pandas as pd
+
+    from core.deduplication import deduplicate_register_by_uic
+
+    # 1. Direct unit test on deduplicate_register_by_uic (used by Individual KP cleaned exports)
+    df = pd.DataFrame(
+        [
+            {
+                "kp_vp_unique_identifier_code": "UIC-100",
+                "kps_vps_name_three_names_and_nickname_": "Jane Mary Doe",
+                "kp_vp_phone_no_block_no_": "0712345678",
+            },
+            {
+                # Exact match on UIC + Name + Phone (case/space/float variant) -> TRUE DUPLICATE -> DROP
+                "kp_vp_unique_identifier_code": "uic-100",
+                "kps_vps_name_three_names_and_nickname_": "  JANE  MARY DOE ",
+                "kp_vp_phone_no_block_no_": "0712 345 678",
+            },
+            {
+                # Same UIC, DIFFERENT Name -> KEEP (flagged in DQA, NOT dropped)
+                "kp_vp_unique_identifier_code": "UIC-100",
+                "kps_vps_name_three_names_and_nickname_": "Alice Wanjiku",
+                "kp_vp_phone_no_block_no_": "0712345678",
+            },
+            {
+                # Same UIC & Name, DIFFERENT Phone -> KEEP (flagged in DQA, NOT dropped)
+                "kp_vp_unique_identifier_code": "UIC-100",
+                "kps_vps_name_three_names_and_nickname_": "Jane Mary Doe",
+                "kp_vp_phone_no_block_no_": "0799888777",
+            },
+        ]
+    )
+    deduped = deduplicate_register_by_uic(df)
+    assert len(deduped) == 3  # Only row 2 dropped; rows 1, 3, 4 kept
+
+    # 2. Regional Review Multi-SR Consolidation test: UIC-only dup kept & flagged in DQA gaps
+    ctx = SRConsolidationContext("July–December", "NRR", "FSW")
+    r1 = _sample_reg_row(1, "HWWK", "UIC-200", "FSW")
+    r2_true_dup = _sample_reg_row(2, "HWWK", "UIC-200", "FSW")  # same UIC + Name + Phone -> drop
+    r3_diff_name = _sample_reg_row(3, "HWWK", "UIC-200", "FSW")
+    r3_diff_name[7] = "Different Client Name"  # Col 7 is Name in 655-col source
+    r4_diff_phone = _sample_reg_row(4, "HWWK", "UIC-200", "FSW")
+    r4_diff_phone[8] = "0799000111"  # Col 8 is Phone in 655-col source
+
+    f_sr = _make_sr_workbook(
+        tmp_path / "hwwk_uic_only.xlsx",
+        [r1, r2_true_dup, r3_diff_name, r4_diff_phone],
+        [_sample_kp_row(1, "UIC-200", "HWWK", "FSW")],
+    )
+    files = [("hwwk_uic_only.xlsx", f_sr)]
+    rep = validate_sr_batch(files, ctx)
+    assert rep.all_passed, f"Unexpected errors: {rep.blocking_issues}"
+
+    cons = consolidate_sr_batch(files, rep)
+    assert len(cons.consolidated_register) == 3  # r1, r3_diff_name, r4_diff_phone retained; r2_true_dup dropped
+    gap_rules = cons.dqa_gap_rows["rule_id"].tolist()
+    assert gap_rules.count("SR_DUPLICATE_UIC_WITHIN_SR") == 1
+    assert gap_rules.count("SR_DUPLICATE_UIC_ONLY_RETAINED") == 2

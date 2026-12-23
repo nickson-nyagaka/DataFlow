@@ -27,6 +27,8 @@ from reporting.template_exporter import format_date_ddmmyyyy_value, is_date_colu
 
 _DMY_VALID_RE = re.compile(r"^\d{2}/\d{2}/\d{4}$")
 
+_NAME_REG_COL = REGISTER_DEMOGRAPHIC_HEADERS[6]  # 'KP’s/VP’s Name (Three names and Nickname) '
+_PHONE_REG_COL = REGISTER_DEMOGRAPHIC_HEADERS[7]  # 'KP/VP Phone No/Block No. '
 _UIC_REG_COL = REGISTER_DEMOGRAPHIC_HEADERS[8]  # 'KP/VP unique identifier code '
 _SR_REG_COL = REGISTER_DEMOGRAPHIC_HEADERS[1]  # 'SR Name'
 _COUNTY_REG_COL = REGISTER_DEMOGRAPHIC_HEADERS[2]  # 'County'
@@ -46,6 +48,24 @@ def _norm_uic(val: Any) -> str:
     if s in {"", "NAN", "NONE", "<NA>"}:
         return ""
     return s
+
+
+def _norm_kp_name(val: Any) -> str:
+    if val is None or pd.isna(val):
+        return ""
+    s = " ".join(str(val).strip().upper().split())
+    return "" if s in {"", "NAN", "NONE", "<NA>"} else s
+
+
+def _norm_kp_phone(val: Any) -> str:
+    if val is None or pd.isna(val):
+        return ""
+    s = str(val).strip().upper()
+    if s in {"", "NAN", "NONE", "<NA>"}:
+        return ""
+    if s.endswith(".0"):
+        s = s[:-2]
+    return s.replace(" ", "")
 
 
 def _mask_uic_for_audit(uic: str) -> str:
@@ -133,8 +153,8 @@ def consolidate_sr_batch(
     dqa_gaps: list[dict[str, Any]] = []
     advisories: list[str] = []
 
-    # Track seen UICs across SRs: norm_uic -> (sr_name, sex, dob)
-    seen_reg_uics: dict[str, tuple[str, str, str]] = {}
+    # Track seen UICs across SRs: norm_uic -> list of (sr_name, norm_name, norm_phone, sex, dob)
+    seen_reg_uics: dict[str, list[tuple[str, str, str, str, str]]] = {}
     seen_kp_uics: dict[str, str] = {}
 
     for fr in ordered_results:
@@ -163,15 +183,18 @@ def consolidate_sr_batch(
         dqa_gaps.extend(reg_date_gaps)
         dqa_gaps.extend(kp_date_gaps)
 
-        # 2. Drop within-SR & cross-SR duplicate UICs on Register + detect demographic conflicts
+        # 2. Drop true duplicates ONLY when UIC + Name + Phone all match;
+        #    if only UIC matches (different Name or Phone), retain the row and flag in DQA Exceptions.
         within_dup = 0
         cross_dup = 0
         demo_conflicts = 0
-        local_seen: set[str] = set()
+        local_seen: dict[str, set[tuple[str, str]]] = {}
         keep_mask: list[bool] = []
 
         for idx in range(len(reg_df)):
             uic = _norm_uic(reg_df.at[idx, _UIC_REG_COL])
+            name_v = _norm_kp_name(reg_df.at[idx, _NAME_REG_COL]) if _NAME_REG_COL in reg_df.columns else ""
+            phone_v = _norm_kp_phone(reg_df.at[idx, _PHONE_REG_COL]) if _PHONE_REG_COL in reg_df.columns else ""
             sex_v = str(reg_df.at[idx, _SEX_REG_COL] or "").strip().upper()
             dob_v = format_date_ddmmyyyy_value(reg_df.at[idx, _DOB_REG_COL]) or ""
             if not uic:
@@ -179,35 +202,15 @@ def consolidate_sr_batch(
                 keep_mask.append(True)
                 continue
 
+            np_key = (name_v, phone_v)
             if uic in local_seen:
-                within_dup += 1
-                keep_mask.append(False)
-                dqa_gaps.append(
-                    {
-                        "rule_id": "SR_DUPLICATE_UIC_WITHIN_SR",
-                        "severity": "Critical",
-                        "sheet": "Register",
-                        "sr_name": sr_label,
-                        "source_file": fr.file_name,
-                        "client_uic": _mask_uic_for_audit(uic),
-                        "field": "KP/VP unique identifier code",
-                        "message": f"Duplicate UIC dropped within SR '{sr_label}' ({fr.file_name}).",
-                    }
-                )
-            elif uic in seen_reg_uics:
-                prev_sr, prev_sex, prev_dob = seen_reg_uics[uic]
-                cross_dup += 1
-                keep_mask.append(False)
-                conflict_parts = []
-                if prev_sex and sex_v and prev_sex != sex_v:
-                    conflict_parts.append(f"Sex ({prev_sex} vs {sex_v})")
-                if prev_dob and dob_v and prev_dob != dob_v:
-                    conflict_parts.append(f"DOB ({prev_dob} vs {dob_v})")
-                if conflict_parts:
-                    demo_conflicts += 1
+                if np_key in local_seen[uic]:
+                    # True duplicate (UIC + Name + Phone match) -> drop
+                    within_dup += 1
+                    keep_mask.append(False)
                     dqa_gaps.append(
                         {
-                            "rule_id": "SR_DEMOGRAPHIC_CONFLICT_CROSS_SR",
+                            "rule_id": "SR_DUPLICATE_UIC_WITHIN_SR",
                             "severity": "Critical",
                             "sheet": "Register",
                             "sr_name": sr_label,
@@ -215,15 +218,19 @@ def consolidate_sr_batch(
                             "client_uic": _mask_uic_for_audit(uic),
                             "field": "KP/VP unique identifier code",
                             "message": (
-                                f"Cross-SR duplicate UIC with demographic conflict ({', '.join(conflict_parts)}) "
-                                f"between '{prev_sr}' and '{sr_label}'; duplicate row excluded from consolidation."
+                                f"True duplicate (matching UIC, Name & Phone) dropped within SR "
+                                f"'{sr_label}' ({fr.file_name})."
                             ),
                         }
                     )
                 else:
+                    # Only UIC matches (Name or Phone differs) -> DO NOT drop; flag in DQA Exceptions
+                    local_seen[uic].add(np_key)
+                    seen_reg_uics.setdefault(uic, []).append((sr_label, name_v, phone_v, sex_v, dob_v))
+                    keep_mask.append(True)
                     dqa_gaps.append(
                         {
-                            "rule_id": "SR_DUPLICATE_UIC_CROSS_SR",
+                            "rule_id": "SR_DUPLICATE_UIC_ONLY_RETAINED",
                             "severity": "Critical",
                             "sheet": "Register",
                             "sr_name": sr_label,
@@ -231,14 +238,85 @@ def consolidate_sr_batch(
                             "client_uic": _mask_uic_for_audit(uic),
                             "field": "KP/VP unique identifier code",
                             "message": (
-                                f"Cross-SR duplicate UIC found in '{prev_sr}' and '{sr_label}'; "
-                                "duplicate row excluded from consolidation."
+                                f"Duplicate UIC with different Name/Phone retained within SR "
+                                f"'{sr_label}' ({fr.file_name}); verify client identity."
+                            ),
+                        }
+                    )
+            elif uic in seen_reg_uics:
+                prior_entries = seen_reg_uics[uic]
+                exact_match = next(
+                    (e for e in prior_entries if (e[1], e[2]) == np_key),
+                    None,
+                )
+                if exact_match is not None:
+                    # True duplicate across SRs (UIC + Name + Phone match) -> drop
+                    prev_sr, _pn, _pp, prev_sex, prev_dob = exact_match
+                    cross_dup += 1
+                    keep_mask.append(False)
+                    conflict_parts = []
+                    if prev_sex and sex_v and prev_sex != sex_v:
+                        conflict_parts.append(f"Sex ({prev_sex} vs {sex_v})")
+                    if prev_dob and dob_v and prev_dob != dob_v:
+                        conflict_parts.append(f"DOB ({prev_dob} vs {dob_v})")
+                    if conflict_parts:
+                        demo_conflicts += 1
+                        dqa_gaps.append(
+                            {
+                                "rule_id": "SR_DEMOGRAPHIC_CONFLICT_CROSS_SR",
+                                "severity": "Critical",
+                                "sheet": "Register",
+                                "sr_name": sr_label,
+                                "source_file": fr.file_name,
+                                "client_uic": _mask_uic_for_audit(uic),
+                                "field": "KP/VP unique identifier code",
+                                "message": (
+                                    f"Cross-SR true duplicate (matching UIC, Name & Phone) with demographic conflict "
+                                    f"({', '.join(conflict_parts)}) between '{prev_sr}' and '{sr_label}'; "
+                                    "duplicate row excluded from consolidation."
+                                ),
+                            }
+                        )
+                    else:
+                        dqa_gaps.append(
+                            {
+                                "rule_id": "SR_DUPLICATE_UIC_CROSS_SR",
+                                "severity": "Critical",
+                                "sheet": "Register",
+                                "sr_name": sr_label,
+                                "source_file": fr.file_name,
+                                "client_uic": _mask_uic_for_audit(uic),
+                                "field": "KP/VP unique identifier code",
+                                "message": (
+                                    f"Cross-SR true duplicate (matching UIC, Name & Phone) found in "
+                                    f"'{prev_sr}' and '{sr_label}'; duplicate row excluded from consolidation."
+                                ),
+                            }
+                        )
+                else:
+                    # Only UIC matches across SRs (Name or Phone differs) -> DO NOT drop; flag in DQA Exceptions
+                    prev_sr = prior_entries[0][0]
+                    local_seen.setdefault(uic, set()).add(np_key)
+                    seen_reg_uics[uic].append((sr_label, name_v, phone_v, sex_v, dob_v))
+                    keep_mask.append(True)
+                    dqa_gaps.append(
+                        {
+                            "rule_id": "SR_DUPLICATE_UIC_ONLY_RETAINED",
+                            "severity": "Critical",
+                            "sheet": "Register",
+                            "sr_name": sr_label,
+                            "source_file": fr.file_name,
+                            "client_uic": _mask_uic_for_audit(uic),
+                            "field": "KP/VP unique identifier code",
+                            "message": (
+                                f"Cross-SR duplicate UIC with different Name/Phone between '{prev_sr}' and "
+                                f"'{sr_label}' retained in Register; verify client identity."
                             ),
                         }
                     )
             else:
-                local_seen.add(uic)
-                seen_reg_uics[uic] = (sr_label, sex_v, dob_v)
+                local_seen[uic] = {np_key}
+                seen_reg_uics[uic] = [(sr_label, name_v, phone_v, sex_v, dob_v)]
                 keep_mask.append(True)
 
         reg_dedup = reg_df.loc[keep_mask].reset_index(drop=True)
@@ -274,7 +352,7 @@ def consolidate_sr_batch(
         kp_dedup = kp_df.loc[kp_keep_mask].reset_index(drop=True)
 
         # 4. Per-SR Register <-> KPLHIV UIC reconciliation check
-        sr_reg_uics = local_seen
+        sr_reg_uics = set(local_seen.keys())
         sr_kp_uics = kp_local_seen
         missing_in_reg = sorted(sr_kp_uics - sr_reg_uics)
         for orphan_uic in missing_in_reg:

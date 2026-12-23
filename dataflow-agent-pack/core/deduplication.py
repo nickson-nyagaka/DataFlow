@@ -67,20 +67,60 @@ def get_duplicate_uic_summary(
 DEFAULT_UIC_CANDIDATES: tuple[str, ...] = (
     "kp_vp_unique_identifier_code",
     "kp_vp_unique_identifier_code_",
+    "KP/VP unique identifier code ",
+    "KP/VP unique identifier code",
     "uic",
     "unique_identifier_code",
     "client_uic",
     "program_uic",
 )
 
+DEFAULT_KP_NAME_CANDIDATES: tuple[str, ...] = (
+    "kps_vps_name_three_names_and_nickname_",
+    "kps_vps_name_three_names_and_nickname",
+    "kp_s_vp_s_name_three_names_and_nickname_",
+    "kp_s_vp_s_name_three_names_and_nickname",
+    "KP\u2019s/VP\u2019s Name (Three names and Nickname) ",
+    "KP\u2019s/VP\u2019s Name (Three names and Nickname)",
+    "KP's/VP's Name (Three names and Nickname) ",
+    "KP's/VP's Name (Three names and Nickname)",
+)
+
+DEFAULT_KP_PHONE_CANDIDATES: tuple[str, ...] = (
+    "kp_vp_phone_no_block_no_",
+    "kp_vp_phone_no_block_no",
+    "KP/VP Phone No/Block No. ",
+    "KP/VP Phone No/Block No.",
+)
+
+
+def _norm_kp_text(series: pd.Series) -> pd.Series:
+    """Normalize text for duplicate comparison (trim, collapse spaces, uppercase; null -> '')."""
+    s = series.fillna("").astype(str).str.strip().str.upper()
+    s = s.str.replace(r"\s+", " ", regex=True)
+    return s.where(~s.isin(["NAN", "NONE", "<NA>"]), "")
+
+
+def _norm_kp_phone(series: pd.Series) -> pd.Series:
+    """Normalize phone/block number (strip float '.0' suffix, collapse spaces, uppercase)."""
+    s = _norm_kp_text(series)
+    return s.str.replace(r"\.0$", "", regex=True).str.replace(" ", "", regex=False)
+
 
 def deduplicate_register_by_uic(
     df: pd.DataFrame,
     uic_col: str | None = None,
 ) -> pd.DataFrame:
-    """Drops duplicate rows by normalized non-empty UIC (keeping first occurrence).
+    """Drops true duplicate rows (keeping first occurrence).
 
-    Preserves rows where UIC is null/blank or when no UIC column exists.
+    For KP Register DataFrames containing ``KP’s/VP’s Name (Three names and Nickname)``
+    and ``KP/VP Phone No/Block No.`` alongside ``KP/VP unique identifier code``, a row is
+    treated as a true duplicate and dropped ONLY when ALL THREE fields match (UIC + Name +
+    Phone). Rows sharing only a UIC (with different Name or Phone) are preserved so they
+    remain visible alongside their DQA exception flags.
+
+    For tables without KP Name/Phone columns (e.g. KPLHIV or AGYW), falls back to
+    normalized non-empty UIC deduplication. Preserves rows with null/blank UIC.
     """
     if df is None or df.empty:
         return df
@@ -91,9 +131,23 @@ def deduplicate_register_by_uic(
         return df
 
     raw_series = df[resolved_col]
-    norm = raw_series.astype(str).str.strip().str.upper()
-    valid_mask = raw_series.notna() & (~norm.isin(["", "NAN", "NONE"]))
-    dup_mask = valid_mask & norm.duplicated(keep="first")
+    norm_uic = raw_series.astype(str).str.strip().str.upper()
+    valid_mask = raw_series.notna() & (~norm_uic.isin(["", "NAN", "NONE", "<NA>"]))
+
+    name_col = next((c for c in DEFAULT_KP_NAME_CANDIDATES if c in df.columns), None)
+    phone_col = next((c for c in DEFAULT_KP_PHONE_CANDIDATES if c in df.columns), None)
+
+    if name_col is not None and phone_col is not None:
+        norm_name = _norm_kp_text(df[name_col])
+        norm_phone = _norm_kp_phone(df[phone_col])
+        composite = pd.DataFrame(
+            {"_u": norm_uic, "_n": norm_name, "_p": norm_phone},
+            index=df.index,
+        )
+        dup_mask = valid_mask & composite.duplicated(subset=["_u", "_n", "_p"], keep="first")
+    else:
+        dup_mask = valid_mask & norm_uic.duplicated(keep="first")
+
     if not dup_mask.any():
         return df
     return df.loc[~dup_mask].reset_index(drop=True)
