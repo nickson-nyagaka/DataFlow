@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import html
 import importlib
-import json
 import random
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,13 +35,11 @@ from rdqa.export import (  # noqa: E402
     DEFAULT_RDQA_TEMPLATE,
     RDQA_PERIOD_OPTIONS,
     RDQA_REGION_OPTIONS,
-    build_master_rdqa_zip,
     fill_rdqa_template,
     rdqa_template_filename,
     validate_rdqa_header_metadata,
     write_indicator_pivot_workbook,
     write_pe_summary_workbook,
-    write_rdqa_workbook,
     write_sampled_dataset,
 )
 from rdqa.fields import demographic_columns, resolve_column, resolve_columns
@@ -1926,92 +1923,34 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
             table_key="full_dataset_ind",
         )
 
-    # ---------- Export ----------
-    st.header("6. Export")
-    if state["locked"] is not None:
+    # ---------- Export (only visible once indicators have been calculated) ----------
+    if state["locked"] is not None and bool(state.get("indicator_rows")):
+        st.header("6. Export")
+        if not verify_sample_integrity(locked):
+            audit.log("integrity_verification_failed", outcome="failure", version=locked.version_id,
+                      file=source_name, context="export")
+            st.error(
+                f"Sample {locked.version_id} failed integrity verification; "
+                "export refused."
+            )
+            return
+        calc_meta = state.get("calc_meta") or {}
+        if calc_meta and calc_meta.get("version_id") not in (None, locked.version_id):
+            audit.log("calc_version_mismatch", outcome="warning", version=locked.version_id,
+                      calc_version=calc_meta.get("version_id"), file=source_name)
+            st.warning(
+                "Indicator results on screen belong to a different sample "
+                "version; please recalculate indicators before exporting."
+            )
+            return
+
         out_dir = Path("runtime/temporary")
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / f"rdqa_{locked.version_id}_{locked.population}.xlsx"
-        export_sig = (
-            locked.version_id, len(state["indicator_rows"]),
-            ",".join(sorted(sel_ind)), ",".join(sorted(sel_q)),
-            (state.get("calc_meta") or {}).get("computed_at") or "",
+        sample_for_export = (
+            state["sample_df"]
+            if state["sample_df"] is not None
+            else state["eligible"][state["eligible"][RECORD_ID_COL].isin(locked.selected_ids)]
         )
-        needs_build = state.get("rdqa_export_sig") != export_sig
-        if st.button("Generate RDQA Excel export", key="rdqa_export") or needs_build:
-            # §5.4 consistency: sample integrity + calc/version agreement.
-            if not verify_sample_integrity(locked):
-                audit.log("integrity_verification_failed", outcome="failure", version=locked.version_id,
-                          file=source_name, context="export")
-                st.error(
-                    f"Sample {locked.version_id} failed integrity verification; "
-                    "export refused."
-                )
-                return
-            calc_meta = state.get("calc_meta") or {}
-            if calc_meta and calc_meta.get("version_id") not in (None, locked.version_id):
-                audit.log("calc_version_mismatch", outcome="warning", version=locked.version_id,
-                          calc_version=calc_meta.get("version_id"), file=source_name)
-                st.warning(
-                    "Indicator results on screen belong to a different sample "
-                    "version; they will not be included in this export."
-                )
-                state["indicator_rows"] = []
-            display_cols = state["demo_cols"] or None
-            meta = {
-                "Sample Version": locked.version_id,
-                "Generated At": locked.created_at,
-                "Confirmed At": locked.confirmed_at or "",
-                "Algorithm": locked.algorithm_version,
-                "Sample Hash": locked.sample_hash,
-                "Calculation Version": (state.get("calc_meta") or {}).get("version_id") or "",
-                "Computed At": (state.get("calc_meta") or {}).get("computed_at") or "",
-                "Seed": locked.seed,
-                "Method": locked.method,
-                "Population": locked.population,
-                "Source Dataset": source_name,
-                "Analyzed Records": len(state["work"]),
-                "Eligible Records": locked.eligible_count,
-                "Selected Records": locked.actual_n,
-                "Exclusions": json.dumps(locked.exclusions, default=str),
-                "Indicators": ", ".join(sel_ind),
-                "Quarters": ", ".join(sel_q),
-                "Period Config": "config/reporting/periods.yaml (Q1=Jul-Sep, Q2=Oct-Dec)",
-                "Calculation": "analytics.engine.run_analytics flag columns; unique-UIC grain",
-            }
-            sample_for_export = (
-                state["sample_df"]
-                if state["sample_df"] is not None
-                else state["eligible"][state["eligible"][RECORD_ID_COL].isin(locked.selected_ids)]
-            )
-            educator_detail = _build_educator_detail(state, locked)
-            try:
-                write_rdqa_workbook(
-                    out_path,
-                    sample_for_export,
-                    locked,
-                    state["indicator_rows"],
-                    state.get("last_report", {}),
-                    meta,
-                    display_columns=display_cols,
-                    educator_detail=educator_detail,
-                )
-            except Exception as exc:
-                audit.log("export_failed", outcome="failure", version=locked.version_id,
-                          error=type(exc).__name__, file=source_name)
-                st.error(f"RDQA export failed: {exc}")
-                raise
-            audit.log("export_generated", outcome="success", version=locked.version_id, file=source_name)
-            state["rdqa_export_path"] = str(out_path)
-            state["rdqa_export_sig"] = export_sig
-        export_path = state.get("rdqa_export_path")
-        if export_path and Path(export_path).is_file():
-            render_deferred_download_button(
-                label="Download RDQA workbook",
-                file_path=export_path,
-                file_name=Path(export_path).name,
-                key="rdqa_download",
-            )
 
         # Output A — Sampled Peer Educators per subcounty (single sheet, matches review table)
         pe_out = state.get("rdqa_pe_summary_path")
@@ -2097,7 +2036,7 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
             st.subheader("RDQA Template Export")
             st.caption(
                 "Select **Region** and **RDQA Period** and enter **Implementing Partner** "
-                "and **County** below to unlock the RDQA Template and Master Package downloads."
+                "and **County** below to unlock the RDQA Template download."
             )
             mc1, mc2 = st.columns(2)
             tpl_region = mc1.selectbox(
@@ -2165,36 +2104,6 @@ def _render_locked_and_indicators(state, analyzed, audit, source_name) -> None:
                     "Select **Region** and **RDQA Period**, and enter **Implementing Partner** "
                     "(e.g. `HWWK`) and **County** (e.g. `Nakuru`) to display the RDQA Template download button."
                 )
-
-            if hdr_complete:
-                try:
-                    partner_tag = Path(rdqa_template_filename(hdr_meta["implementing_partner"])).stem
-                    master_zip = str(
-                        out_dir / f"{partner_tag}_Master_Package_{locked.population}.zip"
-                    )
-                    build_master_rdqa_zip(
-                        master_zip,
-                        {
-                            locked.population: {
-                                "indicator_rows": state.get("indicator_rows") or [],
-                                "full_indicators": state.get("full_indicators") or {},
-                                "sampled_dataset_path": ds_out,
-                                "pe_summary_path": pe_out,
-                                "indicator_workbook_path": ind_out,
-                                "rdqa_workbook_path": export_path,
-                            }
-                        },
-                        header_metadata=hdr_meta,
-                    )
-                    if Path(master_zip).is_file():
-                        render_deferred_download_button(
-                            label=f"Download Master RDQA Package ({Path(master_zip).name})",
-                            file_path=master_zip,
-                            file_name=Path(master_zip).name,
-                            key="rdqa_master_zip_download",
-                        )
-                except Exception as exc:
-                    st.warning(f"Could not build Master RDQA ZIP: {exc}")
 
 
 # ---------------------------------------------------------------------------

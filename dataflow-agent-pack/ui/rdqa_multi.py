@@ -21,7 +21,6 @@ from rdqa.export import (
     DEFAULT_RDQA_TEMPLATE,
     RDQA_PERIOD_OPTIONS,
     RDQA_REGION_OPTIONS,
-    build_master_rdqa_zip,
     fill_rdqa_template,
     rdqa_template_filename,
     validate_rdqa_header_metadata,
@@ -652,13 +651,13 @@ def render_multi_module_rdqa(
         }
 
     # =========================================================================
-    # STAGE 5: Master Export Section (Required RDQA Header Details -> Template + ZIP)
+    # STAGE 5: RDQA Template Export (Required RDQA Header Details -> Template)
     # =========================================================================
     st.divider()
-    st.header("5. Master Export")
+    st.header("5. RDQA Template Export")
     st.caption(
         "Select **Region** and **RDQA Period** and enter **Implementing Partner** "
-        "and **County** below to unlock the filled RDQA Template and Master RDQA Package downloads."
+        "and **County** below to unlock the filled RDQA Template download."
     )
     mc1, mc2 = st.columns(2)
     m_region = mc1.selectbox(
@@ -705,7 +704,7 @@ def render_multi_module_rdqa(
         else:
             st.info(
                 "Select **Region** and **RDQA Period**, and enter **Implementing Partner** "
-                "(e.g. `HWWK`) and **County** (e.g. `Nakuru`) to display the download buttons."
+                "(e.g. `HWWK`) and **County** (e.g. `Nakuru`) to display the RDQA Template download button."
             )
         return
 
@@ -713,9 +712,7 @@ def render_multi_module_rdqa(
     full_ind_map = {m: states[m].get("full_indicators") or {} for m in modules}
     hdr_sig = "|".join([hdr_meta["region"], hdr_meta["implementing_partner"], hdr_meta["rdqa_period"], hdr_meta["county"]])
     tpl_fname = rdqa_template_filename(hdr_meta["implementing_partner"])
-    partner_tag = Path(tpl_fname).stem
 
-    c_tpl, c_zip = st.columns(2)
     exp_cache = multi.setdefault("export_cache", {})
     if DEFAULT_RDQA_TEMPLATE.is_file() and (ind_map or full_ind_map):
         filled_tpl_path = out_dir / tpl_fname
@@ -728,22 +725,9 @@ def render_multi_module_rdqa(
             )
             exp_cache["tpl"] = str(filled_tpl_path)
             exp_cache["tpl_sig"] = hdr_sig
-        with c_tpl:
-            render_deferred_download_button(
-                label=f"Download {tpl_fname}",
-                file_path=str(filled_tpl_path),
-                file_name=tpl_fname,
-                key="rdqa_multi_dl_template",
-            )
-    zip_path = out_dir / f"{partner_tag}_Master_Package_{'_'.join(modules)}.zip"
-    if exp_cache.get("zip_sig") != hdr_sig or not zip_path.is_file():
-        build_master_rdqa_zip(zip_path, master_artifacts, header_metadata=hdr_meta)
-        exp_cache["zip"] = str(zip_path)
-        exp_cache["zip_sig"] = hdr_sig
-    with c_zip:
         render_deferred_download_button(
-            label=f"Download Master RDQA Package ({zip_path.name})",
-            file_path=str(zip_path),
-            file_name=zip_path.name,
-            key="rdqa_multi_dl_master_zip",
+            label=f"Download {tpl_fname}",
+            file_path=str(filled_tpl_path),
+            file_name=tpl_fname,
+            key="rdqa_multi_dl_template",
         )
