@@ -853,9 +853,9 @@ def fill_rdqa_template(
             if partner:
                 ws_ds["D2"].value = partner
             if period:
-                ws_ds["G1"].value = period
+                ws_ds["F1"].value = period
             if county:
-                ws_ds["G2"].value = county
+                ws_ds["F2"].value = county
 
     full_map = module_full_indicators or {}
     all_pops = list(dict.fromkeys(list(module_indicator_rows.keys()) + list(full_map.keys())))

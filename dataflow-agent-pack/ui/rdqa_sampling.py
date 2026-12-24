@@ -1431,10 +1431,17 @@ def _render_manual_selection(
         pivot_df = _build_subcounty_pivot(
             eligible, sub_col_name, name_col, cur_pairs
         )
-        with st.expander(
-            "Select Subcounties & Peer Educators",
-            expanded=not state.get("_manual_applied", False),
-        ):
+        applied_banner = state.pop("_manual_applied_banner", None)
+        if applied_banner:
+            st.success(applied_banner, icon="✅")
+
+        is_applied = bool(state.get("_manual_applied", False))
+        exp_label = (
+            "Select Subcounties & Peer Educators (Selection Applied — click to edit)"
+            if is_applied
+            else "Select Subcounties & Peer Educators"
+        )
+        with st.expander(exp_label, expanded=not is_applied):
             st.caption(
                 "All Subcounty × Peer Educator rows are listed below (already-sampled "
                 "educators are checked by default). Check or uncheck rows, then click "
@@ -1492,8 +1499,12 @@ def _render_manual_selection(
                 sel_payload = getattr(piv_resp, "selected_rows", None)
                 if isinstance(sel_payload, pd.DataFrame):
                     checked_rows = sel_payload
+                    state["_pivot_live_rows"] = sel_payload[["Subcounty", "Peer Educator", "Total peers"]].copy() if not sel_payload.empty else piv_display.iloc[0:0]
                 elif isinstance(sel_payload, list):
                     checked_rows = pd.DataFrame(sel_payload) if sel_payload else piv_display.iloc[0:0]
+                    state["_pivot_live_rows"] = checked_rows[["Subcounty", "Peer Educator", "Total peers"]].copy() if not checked_rows.empty else piv_display.iloc[0:0]
+                elif "_pivot_live_rows" in state:
+                    checked_rows = state["_pivot_live_rows"]
                 else:
                     checked_rows = pivot_df[pivot_df["Select"] == True][  # noqa: E712
                         ["Subcounty", "Peer Educator", "Total peers"]
@@ -1546,6 +1557,12 @@ def _render_manual_selection(
                 manual_ids.update(new_ids)
                 state["manual_ids"] = manual_ids
                 state["_manual_applied"] = True
+                state.pop("_pivot_live_rows", None)
+                state["_manual_applied_banner"] = (
+                    f"Applied manual selection: **{len(checked_pairs):,}** Peer Educator(s) "
+                    f"across **{int(checked_rows['Subcounty'].nunique()) if not checked_rows.empty else 0:,}** subcounty(ies) "
+                    f"(**{len(manual_ids):,}** eligible clients). Review the updated summary below and click **Confirm & Lock**."
+                )
                 state["_grid_nonce"] = state.get("_grid_nonce", 0) + 1
                 audit.log("manual_subcounty_pivot_applied", population=population,
                           selected_pairs=len(checked_pairs), selected_records=len(manual_ids),
@@ -1607,6 +1624,8 @@ def _render_manual_selection(
         manual_ids.clear()
         state["manual_ids"] = manual_ids
         state["_manual_applied"] = False
+        state.pop("_pivot_live_rows", None)
+        state.pop("_manual_applied_banner", None)
         state["_grid_nonce"] = state.get("_grid_nonce", 0) + 1
         audit.log("manual_selection_cleared", population=population,
                   file=source_name)

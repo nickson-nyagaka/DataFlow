@@ -7,6 +7,8 @@ verification components without altering any sampling methodology.
 from __future__ import annotations
 
 import random
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -47,6 +49,32 @@ from ui.download_helpers import render_deferred_download_button
 
 AUDIT_LOG = Path("runtime/audit/rdqa_log.jsonl")
 UPLOAD_ACCEPT = [".xlsx", ".xls", ".xlsb", ".csv"]
+
+
+def _fmt_elapsed_minutes(elapsed_sec: float) -> str:
+    """Format elapsed seconds as live mm:ss + decimal minutes (e.g. '01:24 (1.40 min)')."""
+    secs_total = max(0.0, float(elapsed_sec))
+    mins = int(secs_total // 60)
+    secs = int(secs_total % 60)
+    return f"{mins:02d}:{secs:02d} ({secs_total / 60.0:.2f} min)"
+
+
+def _run_with_live_timer(
+    fn: Any,
+    *args: Any,
+    prog: Any,
+    pct: float,
+    label: str,
+    t_start: float,
+    **kwargs: Any,
+) -> Any:
+    """Execute ``fn`` in a background thread while ticking the Streamlit progress timer in real time."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(fn, *args, **kwargs)
+        while not fut.done():
+            prog.progress(pct, text=f"{label} • ⏱️ {_fmt_elapsed_minutes(time.perf_counter() - t_start)}")
+            wait({fut}, timeout=0.5)
+        return fut.result()
 
 
 def _fresh_module_state(population: str, file_hash: str) -> dict[str, Any]:
@@ -205,8 +233,6 @@ def render_multi_module_rdqa(
             key="rdqa_multi_process_all",
             disabled=not ready_to_process,
         ):
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-
             to_run: list[tuple[str, bytes, str]] = []
             for mod in modules:
                 up = uploaded_files[mod]
@@ -239,24 +265,36 @@ def render_multi_module_rdqa(
                 }
                 return m, ds_mod, st_mod
 
-            prog = st.progress(0.0, text=f"Processing {len(to_run)} dataset(s) in parallel via Calamine...")
+            t_start = time.perf_counter()
+            prog = st.progress(
+                0.0,
+                text=f"Processing {len(to_run)} dataset(s) in parallel via Calamine... • ⏱️ {_fmt_elapsed_minutes(0.0)}",
+            )
             ok = True
             done_cnt = 0
             total_run = max(1, len(to_run))
+            last_label = f"Processing {len(to_run)} dataset(s)..."
             with ThreadPoolExecutor(max_workers=min(4, total_run)) as pool:
                 futs = {pool.submit(_process_one, item): item[0] for item in to_run}
-                for fut in as_completed(futs):
-                    m = futs[fut]
-                    try:
-                        mod_out, ds_mod, st_mod = fut.result()
-                        datasets[mod_out] = ds_mod
-                        states[mod_out] = st_mod
-                        done_cnt += 1
-                        prog.progress(done_cnt / total_run, text=f"Validated {mod_out} ({done_cnt}/{total_run})...")
-                    except Exception as exc:
-                        msg = exc.to_actionable_markdown() if hasattr(exc, "to_actionable_markdown") else str(exc)
-                        st.error(f"**{m} validation failed:**\n\n{msg}", icon="❌")
-                        ok = False
+                pending = set(futs.keys())
+                while pending:
+                    done_set, pending = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+                    for fut in done_set:
+                        m = futs[fut]
+                        try:
+                            mod_out, ds_mod, st_mod = fut.result()
+                            datasets[mod_out] = ds_mod
+                            states[mod_out] = st_mod
+                            done_cnt += 1
+                            last_label = f"Validated {mod_out} ({done_cnt}/{total_run})..."
+                        except Exception as exc:
+                            msg = exc.to_actionable_markdown() if hasattr(exc, "to_actionable_markdown") else str(exc)
+                            st.error(f"**{m} validation failed:**\n\n{msg}", icon="❌")
+                            ok = False
+                    prog.progress(
+                        done_cnt / total_run,
+                        text=f"{last_label} • ⏱️ {_fmt_elapsed_minutes(time.perf_counter() - t_start)}",
+                    )
             prog.empty()
             if ok:
                 multi["samples_generated"] = False
@@ -305,15 +343,22 @@ def render_multi_module_rdqa(
             key="rdqa_multi_gen_all",
             use_container_width=True,
         ):
-            prog = st.progress(0.0, text="Generating PE-cluster samples...")
+            t_start = time.perf_counter()
+            prog = st.progress(0.0, text=f"Generating PE-cluster samples... • ⏱️ {_fmt_elapsed_minutes(0.0)}")
             for idx, mod in enumerate(modules):
-                prog.progress(idx / len(modules), text=f"Sampling {mod}...")
                 st_m = states[mod]
                 ds_m = datasets[mod]
-                sample_df, version, report = generate_pe_cluster_sample_from_work(
-                    st_m["work"], mod, seed=st_m["seed"],
+                sample_df, version, report = _run_with_live_timer(
+                    generate_pe_cluster_sample_from_work,
+                    st_m["work"],
+                    mod,
+                    seed=st_m["seed"],
                     source_file_name=ds_m["file_name"],
                     prep_report=st_m["prep_report"],
+                    prog=prog,
+                    pct=idx / len(modules),
+                    label=f"Sampling {mod} ({idx + 1}/{len(modules)})...",
+                    t_start=t_start,
                 )
                 st_m["sample_df"] = sample_df
                 st_m["version_draft"] = version
@@ -388,9 +433,9 @@ def render_multi_module_rdqa(
         key="rdqa_multi_calc_all",
         use_container_width=True,
     ):
-        prog = st.progress(0.0, text="Calculating indicators...")
+        t_start = time.perf_counter()
+        prog = st.progress(0.0, text=f"Calculating indicators... • ⏱️ {_fmt_elapsed_minutes(0.0)}")
         for idx, mod in enumerate(modules):
-            prog.progress(idx / len(modules), text=f"Calculating {mod} indicators...")
             st_m = states[mod]
             ds_m = datasets[mod]
             locked = st_m["locked"]
@@ -398,22 +443,41 @@ def render_multi_module_rdqa(
             pe_name_col = pe_display_name_column(st_m["work"])
             inds = sampled_indicators(mod)
             periods = tuple(available_periods(mod))
-            rows, warns = compute_indicator_results(
-                analyzed_df=st_m["work"],
-                population_frame=st_m["eligible"],
-                sample_ids=set(locked.selected_ids),
-                population=mod,
-                uic_col=resolved["record_id"],
-                region_col=resolved["region"],
-                indicators=inds,
-                periods=periods,
-                educator_col=pe_name_col,
-            )
-            full_totals, full_df = compute_full_dataset_indicators(
-                st_m["work"],
-                mod,
-                uic_col=resolved["record_id"],
-                periods=periods,
+
+            def _calc_mod(
+                _st_m: dict[str, Any] = st_m,
+                _locked: Any = locked,
+                _mod: str = mod,
+                _resolved: dict[str, Any] = resolved,
+                _inds: Any = inds,
+                _periods: tuple[str, ...] = periods,
+                _pe_col: Any = pe_name_col,
+            ) -> tuple[Any, Any, Any, Any]:
+                r, w = compute_indicator_results(
+                    analyzed_df=_st_m["work"],
+                    population_frame=_st_m["eligible"],
+                    sample_ids=set(_locked.selected_ids),
+                    population=_mod,
+                    uic_col=_resolved["record_id"],
+                    region_col=_resolved["region"],
+                    indicators=_inds,
+                    periods=_periods,
+                    educator_col=_pe_col,
+                )
+                ft, fd = compute_full_dataset_indicators(
+                    _st_m["work"],
+                    _mod,
+                    uic_col=_resolved["record_id"],
+                    periods=_periods,
+                )
+                return r, w, ft, fd
+
+            rows, warns, full_totals, full_df = _run_with_live_timer(
+                _calc_mod,
+                prog=prog,
+                pct=idx / len(modules),
+                label=f"Calculating {mod} indicators ({idx + 1}/{len(modules)})...",
+                t_start=t_start,
             )
             st_m["indicator_rows"] = rows
             st_m["indicator_warnings"] = warns
